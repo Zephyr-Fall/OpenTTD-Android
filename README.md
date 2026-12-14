@@ -1,270 +1,233 @@
-# OpenTTD 16.0 for Android（非官方移植）
+# OpenTTD
 
-> 🤖 **AI 提示**：本仓库的代码、补丁、构建脚本与文档主要由 AI 编程助手生成和维护，
-> 功能的真机验证由项目维护者在 Android 设备上完成。AI 生成内容可能存在疏漏或错误，
-> 使用、二次分发或商用前请自行审阅代码，并确认 GPL v2 等许可合规要求。
+## About this Android build
 
-把 [OpenTTD](https://github.com/OpenTTD/OpenTTD) 最新版（16.0）移植到 Android 的完整工程：
-从源码交叉编译、打包成 APK，一条命令可复现。
+> **AI assistance notice**
+>
+> The Android-specific code, patches, build scripts and documentation in this repository were largely generated and maintained with the help of AI coding assistants. Functional verification on real Android devices is performed by the repository maintainer. AI-generated content may contain mistakes or omissions; please review the code yourself before using, redistributing or commercially using it, and make sure you comply with the GNU GPL v2 license.
 
-当前产物：`dist/OpenTTD-16.0-arm64-v8a.apk`（arm64-v8a，minSdk 24，debug 签名，需自行构建或从 Release 下载）。
+This repository is an **unofficial Android port** of [OpenTTD](https://github.com/OpenTTD/OpenTTD) 16.0 (based on upstream tag `16.0-RC3`), targeting `arm64-v8a` devices running Android 7.0 (API level 24) or newer in landscape orientation.
 
-> ⚠️ 构建环境没有 Android 设备/模拟器，无法在本地启动验证。当前版本修掉了首版「启动即闪退」
-> 的两个 16.0 回归（见 5-⑥），但启动行为仍需真机确认，见文末「真机测试清单」。
+What this port adds on top of upstream OpenTTD:
+
+- A minimal Android application shell (`app/`, built with `aapt2` + `javac` + `d8` + `apksigner`, no Gradle) that runs OpenTTD as `libmain.so` on top of SDL2.
+- Touch controls: single-finger tap/drag maps to left click/drag; two-finger drag pans the main viewport; two-finger pinch zooms around the gesture centre.
+- A build confirmation dialog: after releasing a placement drag, a translucent overlay offers Confirm/Cancel and shows the estimated cost, while the frozen build preview stays on screen.
+- Native on-screen `Ctrl` (tap to lock, tap again to unlock) and `X` (close all non-pinned windows and release Ctrl) toolbar buttons that scale with the UI.
+
+All changes are kept as four ordered patches in [`patches/`](patches/) against the upstream source tree, so they can be rebased onto newer OpenTTD releases. Only platform adaptation and touch interaction are changed; gameplay logic is untouched.
+
+- **Download**: get the APK from the [Releases](https://github.com/Zephyr-Fall/OpenTTD-Android/releases) page, or build it yourself with `bash build.sh` (output: `dist/OpenTTD-16.0-arm64-v8a.apk`).
+- **Build and porting notes** (in Chinese): [ANDROID.md](ANDROID.md) — toolchain, scripts, patch breakdown, pitfalls, known limitations and an on-device test checklist.
+- **License**: OpenTTD, OpenGFX and OpenSFX are licensed under the GNU GPL v2 (see [COPYING.md](COPYING.md)). If you distribute a compiled APK, you must also provide the corresponding complete source code, including the patches in this repository.
+
+The rest of this file is the upstream OpenTTD README from tag `16.0-RC3`; relative links in it point to files in the upstream repository.
 
 ---
 
-## 1. 先说结论：难在哪、不难在哪
+## Table of contents
 
-我把移植拆成四块，实际工作量分布大概是这样：
+- 1.0) [About](#10-about)
+    - 1.1) [Downloading OpenTTD](#11-downloading-openttd)
+    - 1.2) [OpenTTD gameplay manual](#12-openttd-gameplay-manual)
+    - 1.3) [Supported platforms](#13-supported-platforms)
+    - 1.4) [Installing and running OpenTTD](#14-installing-and-running-openttd)
+    - 1.5) [Add-on content / mods](#15-add-on-content--mods)
+    - 1.6) [OpenTTD directories](#16-openttd-directories)
+    - 1.7) [Compiling OpenTTD](#17-compiling-openttd)
+- 2.0) [Contact and community](#20-contact-and-community)
+    - 2.1) [Multiplayer games](#21-multiplayer-games)
+    - 2.2) [Contributing to OpenTTD](#22-contributing-to-openttd)
+    - 2.3) [Reporting bugs](#23-reporting-bugs)
+    - 2.4) [Translating](#24-translating)
+- 3.0) [Licensing](#30-licensing)
+- 4.0) [Credits](#40-credits)
 
-| 环节 | 难度 | 说明 |
-|---|---|---|
-| 让 C++ 代码编过 | 低 | 改 345 行，7 个文件，核心只是把可执行文件改成 `.so` |
-| 构建系统 | 中 | OpenTTD 构建时要跑 `settingsgen`/`strgen`，交叉编译时必须先用本机编一份 |
-| 字体 | 中 | 16.0 的字体栈绑定了 fontconfig，Android 没有，要自己写回退 |
-| 输入 | 中 | SDL 只把单指转鼠标，没有右键和滚轮，得补手势 |
+## 1.0) About
 
-所以「参考别人的成果做个最新版」这个判断是对的，但**别人的成果基本上帮不上忙**——原因见下。
+OpenTTD is a transport simulation game based upon the popular game Transport Tycoon Deluxe, written by Chris Sawyer.
+It attempts to mimic the original game as closely as possible while extending it with new features.
 
-## 2. 调研：几个移植版的真实状态
+OpenTTD is licensed under the GNU General Public License version 2.0, but includes some 3rd party software under different licenses.
+See the section ["Licensing"](#30-licensing) below for details.
 
-| 项目 | 最后对应版本 | 技术路线 | 现状 |
-|---|---|---|---|
-| [pelya/openttd-android](https://github.com/pelya/openttd-android) | 12.2（2022） | SDL2 + 自定义 Java 手势层 | 仓库里 `cmake/AndroidSDL.cmake` 甚至没提交，实际 Android 工程在他 fork 的 SDL2 里 |
-| 各 14.0 fork | 14.0 | 在 pelya 基础上改版本号 | 只跟着 OpenTTD 升级，SDL 层没动 |
-| [XION-HN/openttd-android](https://github.com/XION-HN/openttd-android) 等新仓库 | 15.3 | NDK + SDL2 + FreeType | 2026 年新起的个人移植，可参考思路 |
+## 1.1) Downloading OpenTTD
 
-关键事实（截至 2026-12）：
+OpenTTD can be downloaded for free from the [official OpenTTD website](https://www.openttd.org/).
 
-- **16.0 仍然是 SDL2**。官方 `CMakeLists.txt` 里是 `find_package(SDL2)`；到 `master`（17.0-dev）才切到 SDL3。
-  这意味着 pelya 那套 SDL2 思路方向没错，但代码没法直接用。
-- **16.0-RC3 发布于 2026-12-08**，正式版还没出（GitHub 上 latest release 还是 15.3）。
-  本工程用 `16.0-RC3` tag，正式版发布后改一个变量即可。
-- 官方从来没有 Android 支持，也没有把它列进 roadmap，所以这是一个纯社区移植。
+Both 'stable' and 'nightly' versions are available for download:
 
-## 3. 这个工程做了什么
+- most people should choose the 'stable' version, as this has been more extensively tested
+- the 'nightly' version includes the latest changes and features, but may sometimes be less reliable
 
-只做平台适配与触屏交互，不改 OpenTTD 原有游戏逻辑。补丁按功能拆成四个独立文件，
-按文件名顺序依次应用到 OpenTTD `16.0-RC3` 源码：
+OpenTTD is also available on [Steam](https://store.steampowered.com/app/1536610/OpenTTD/), [GOG.com](https://www.gog.com/game/openttd), and the [Microsoft Store](https://www.microsoft.com/p/openttd-official/9ncjg5rvrr1c). On some platforms OpenTTD will be available via your OS package manager or a similar service.
 
-| 补丁 | 内容 |
-|---|---|
-| `patches/01-base-port.patch` | `CMakeLists.txt` 改为共享库 `libmain.so`；`unix_main.cpp` 的 `SDL_main`、`argc=0` 占位参数、HOME 路径、日志同步落盘、崩溃处理器；`font_android.cpp` 字体回退；`openttd.cpp` 启动阶段标记 |
-| `patches/02-android-touch.patch` | `sdl2_v.cpp` 触摸层：单指点按 = 左键点击、单指拖动 = 左键拖动、双指拖动 = 平移主视口、双指捏合 = 按比例缩放主视口 |
-| `patches/03-build-confirmation.patch` | 建造确认框（`build_confirmation_gui.cpp` / `build_confirmation_func.h`）：松手后弹出确定/取消与预计费用，冻结 `TileHighlightData` 保留建造预览；接入铁路/公路/水运/机场/桥梁/拆除/地形等工具，单点工具使用 `VPM_SINGLE_TILE` |
-| `patches/04-toolbar-buttons.patch` | 主工具栏与场景编辑器工具栏新增原生文字按钮：`Ctrl`（点击锁定、再次点击解锁，状态随按钮凹陷高亮同步）与 `X`（关闭所有未固定窗口并释放 Ctrl 锁定）；新增 `STR_TABLET_*` 字符串，语言包由构建时重新生成 |
+## 1.2) OpenTTD gameplay manual
 
-单独拆分的目的是降低后续跟进 OpenTTD 新版本时的迁移成本：升级时可以按模块逐个重放补丁，
-某个模块发生冲突不会影响其余功能（例如 17.0 切 SDL3 时只需要迁移 02/03 中的 SDL 触摸层）。
+OpenTTD has a [community-maintained wiki](https://wiki.openttd.org/), including a gameplay manual and tips.
 
-Java 层只有一个 `OpenTTDActivity`：首次启动把 APK `assets/baseset` 解压到
-`Android/data/org.openttd/files/.local/share/openttd/baseset` 和 `.../lang`（和 pelya 版一致的外部私有目录），
-其余交给 SDL 的 `SDLActivity`。
+## 1.3) Supported platforms
 
-## 4. 构建
+OpenTTD has been ported to several platforms and operating systems.
 
-环境：Linux x86_64，约 8 GB 磁盘，首次构建 20–40 分钟（5 核）。
+The currently supported platforms are:
 
-```bash
-cd openttd-android
-bash build.sh
-```
+- Linux (SDL (OpenGL and non-OpenGL))
+- macOS (universal) (Cocoa)
+- Windows (Win32 GDI / OpenGL)
 
-脚本会自动完成：
+Other platforms may also work (in particular various BSD systems), but we don't actively test or maintain these.
 
-1. 下载 NDK r28c、Android SDK（platform 35 / build-tools 35）
-2. 下载 SDL2 2.32.10、zlib、libpng、freetype、harfbuzz，交叉编译成 arm64 静态库
-3. 用本机编译器编译 `settingsgen` / `strgen`（供交叉编译时调用）
-4. clone OpenTTD `16.0-RC3`，打补丁，编译出 `libmain.so`
-5. 下载 OpenGFX 7.1 / OpenSFX 1.0.3，和自带字体一起放进 `assets`
-6. 用 `aapt2 + javac + d8 + apksigner` 手工打包（**不依赖 Gradle**）
+### 1.3.1) Legacy support
 
-单独跑某一步：
+Platforms, languages and compilers change.
+We'll keep support going on old platforms as long as someone is interested in supporting them, except where it means the project can't move forward to keep up with language and compiler features.
 
-```bash
-bash scripts/fetch_sources.sh     # 只下源码
-bash scripts/build_deps.sh        # 只编依赖
-bash scripts/build_host_tools.sh  # 只编宿主工具
-bash scripts/build_openttd.sh     # 只编 libmain.so
-bash scripts/package_apk.sh       # 只打包
-```
+We guarantee that every revision of OpenTTD will be able to load savegames from every older revision (excepting where the savegame is corrupt).
+Please report a bug if you find a save that doesn't load.
 
-换版本：`OTTD_REF=16.0 bash scripts/fetch_sources.sh`。换 ABI：`ABI=armeabi-v7a bash build.sh`（需要相应调整 `package_apk.sh` 里的库路径）。
+## 1.4) Installing and running OpenTTD
 
-## 5. 踩过的坑（也是你重做时会遇到的）
+OpenTTD is usually straightforward to install, but for more help the wiki [includes an installation guide](https://wiki.openttd.org/en/Manual/Installation).
 
-**① 构建时运行宿主程序**
-OpenTTD 在编译过程中要用 `settingsgen` 生成 `settings.h`、用 `strgen` 编译语言文件。
-交叉编译时这些工具会被编成 ARM 二进制，ninja 一执行就 `not found`。
-解法是先用本机编译器 `-DOPTION_TOOLS_ONLY=ON` 编一份，再通过 `-DHOST_BINARY_DIR=` 指给交叉构建。
+OpenTTD needs some additional graphics and sound files to run.
 
-**② 依赖查找会命中宿主机库**
-NDK toolchain 把 `CMAKE_FIND_ROOT_PATH` 锁在 sysroot，`find_package(Fontconfig)` 反而找到了宿主机的
-`/usr/lib/x86_64-linux-gnu/libfontconfig.so`，链接时才报架构错误。
-解法：把 `$PREFIX` 追加进 `CMAKE_FIND_ROOT_PATH`，并关掉 `CMAKE_FIND_USE_CMAKE_SYSTEM_PATH`。
+For some platforms these will be downloaded during the installation process if required.
 
-**③ 字体**
-16.0 的新字体栈在 Unix 上依赖 fontconfig，Android 没有。缺了它游戏能启动，但只有内置点阵字体，
-中文全是空白。`font_android.cpp` 的做法是扫 `/system/fonts` 里的 Noto CJK / DroidSansFallback，
-按字形覆盖率挑一个（`.ttc` 还要挑 index，否则可能拿到日文字形）。
+For some platforms, you will need to refer to [the installation guide](https://wiki.openttd.org/en/Manual/Installation).
 
-**触控与建造确认（参考 pelya 版）**
+### 1.4.1) Free graphics and sound files
 
-- 单指轻点 = 左键点击；单指拖动 = 左键拖动（拉框选择建造范围）。
-- 双指拖动 = 平移主视口（在建造工具激活时也可平移，不会打断当前工具）。
-- 双指捏合 = 缩放主视口，以两指中点为锚点，两指距离变化约 25% 触发一级缩放。
-- 放置操作松手后会弹出半透明确认框：上半区「确定」、下半区「取消」；
-  右上角同时显示预计费用（`STR_MESSAGE_ESTIMATED_COST`）。
-  估算费用通过命令系统的 `estimate_only` 模式完成，不会真正执行命令。
-- 弹窗期间冻结地块高亮（`_thd.freeze`）并保存完整的 `TileHighlightData`，
-  拖出来的多向路轨/矩形选区预览会保留，确认时按同一份预览状态执行。
-- 点击确认框以外区域会取消本次放置。
-- 单点工具（铁路/公路车库与隧道、船坞、码头、浮标、船闸、渡槽、机场）统一走
-  `VPM_SINGLE_TILE` + 确认框，松手显示预计费用；桥梁拖动两端后先确认，再进入原有桥型选择窗口。
-- 确认框的预计费用通过命令系统的 `estimate_only` 模式估算，不会实际执行。
+The free data files, split into OpenGFX for graphics, OpenSFX for sounds and
+OpenMSX for music can be found at:
 
-**屏幕组合键（参考 pelya 版的工具栏按钮）**
+- [OpenGFX](https://www.openttd.org/downloads/opengfx-releases/latest)
+- [OpenSFX](https://www.openttd.org/downloads/opensfx-releases/latest)
+- [OpenMSX](https://www.openttd.org/downloads/openmsx-releases/latest)
 
-- 主工具栏和场景编辑器工具栏末尾新增 `Ctrl`、`X` 两个原生文字按钮，使用 OpenTTD 自身的
-  `NWidgetLeaf` 绘制，跟随界面缩放、工具栏折叠分栏和皮肤风格，不是额外悬浮层。
-- `Ctrl` 点击后锁定（按钮保持凹陷高亮，直到再次点击或按 `X`），全局 `_ctrl_pressed`
-  在每帧由 `SDL_GetModState() | _touch_ctrl_locked` 合成，物理键盘 Ctrl 同样有效。
-- `X` 关闭所有未固定窗口（`CloseNonVitalWindows()`）并解除 Ctrl 锁定。
-- 新增字符串导致语言包变化时，需重新运行 `strgen` 生成 66 个 `.lng`，
-  并提升 `OpenTTDActivity.java` 中 `ensureAssetDir("lang", ..., version)` 的版本号以覆盖旧文件。
+Please follow the readme of these packages about the installation procedure.
+The Windows installer can optionally download and install these packages.
 
-**Android 壳层行为**
+### 1.4.2) Original Transport Tycoon Deluxe graphics and sound files
 
-- 沉浸式全屏：`applyFullscreen()` 在 `onCreate`/`onResume`/`onWindowFocusChanged` 里隐藏状态栏和导航栏
-  （API 30+ 用 `WindowInsetsController`，旧版用 `SYSTEM_UI_FLAG_*`），并允许内容延伸到刘海区域。
-- 锁定横屏：Manifest 里 `sensorLandscape`，同时重写 `setOrientationBis()`，避免 SDL 在 resizable 时改成允许竖屏。
-- 退出时结束进程：`openttd_main` 返回后调用 `_exit(rc)`，否则 SDLActivity 仍停在前台，
-  再次进入会复用已停止主循环的进程，表现为黑屏。
+If you want to play with the original Transport Tycoon Deluxe data files you have to copy the data files from the CD-ROM into the baseset/ directory.
+It does not matter whether you copy them from the DOS or Windows version of Transport Tycoon Deluxe.
+The Windows install can optionally copy these files.
 
-**④ 路径**
-Android 的 `HOME` 不可写，而且 `SDL_GetPrefPath()` 会多加 `org.openttd/OpenTTD` 两层，
-和 XDG 的 `$HOME/.local/share/openttd` 对不上。现在的做法是：Java 在 `onCreate` 里把
-`getExternalFilesDir(null)`（即 `Android/data/org.openttd/files`）写进私有目录的 `.home_dir`，
-native 读出来设为 `HOME` 并 `chdir` 过去；外部目录不可用时退回内部目录。
-这样 baseset、日志、存档和 pelya 版一样都在外部目录，能直接用文件管理器看到。
+You need to copy the following files:
+- sample.cat
+- trg1r.grf or TRG1.GRF
+- trgcr.grf or TRGC.GRF
+- trghr.grf or TRGH.GRF
+- trgir.grf or TRGI.GRF
+- trgtr.grf or TRGT.GRF
 
-**⑤ 资源**
-OpenTTD 用 `std::filesystem`/`fopen` 读文件，不走 SDL 的 asset 接口，所以 baseset 和 lang 必须解压到真实文件系统。
-另外 16.0 的界面文本不再编译进二进制，运行时扫描 `$HOME/.local/share/openttd/lang/*.lng`；
-构建时 `strgen` 生成的 66 个 `.lng` 必须随 APK 一起打包，否则启动到 `InitializeLanguagePacks()` 会直接报
-`No available language packs (invalid versions?)` 并退出。
+### 1.4.3) Original Transport Tycoon Deluxe music
 
-音乐集方面，源码树里的 `media/baseset/no_music.obm` / `no_sound.obs` 是带 `@description_...@`
-占位符的模板，必须用构建目录 `$BUILD/openttd/baseset/` 下由 `settingsgen` 替换过的版本；
-否则元数据缺少 `description`，会被判为无效，启动时报 `Failed to find a music set`。
-APK 内置 OpenSFX（音效）+ NoMusic（空音乐集），音乐包 OpenMSX 未内置（约 40 MB），
-可在游戏的「内容下载」里在线获取，或后续手动放进 `baseset/`。
-OpenGFX / OpenSFX 是 GPL 资源，可以直接打包；音乐包 OpenMSX 有 40 MB，本工程没有内置，
-首次进游戏时可以在「内容下载」里在线获取。
+If you want the Transport Tycoon Deluxe music, copy the appropriate files from the original game into the baseset folder.
+- TTD for Windows: All files in the gm/ folder (gm_tt00.gm up to gm_tt21.gm)
+- TTD for DOS: The GM.CAT file
+- Transport Tycoon Original: The GM.CAT file, but rename it to GM-TTO.CAT
 
-**⑥ 16.0 的两个「启动即闪退」回归**
-这两个坑在 12.x/14.x 的移植版上都不存在，只有升到 16.0 才会踩到，而且现象一模一样：
-图标一闪就回桌面，没有任何错误画面。
+## 1.5) Add-on content / mods
 
-| 回归 | 原因 |
-|---|---|
-| 空参数 span | 16.0 把入口改成 `openttd_main(std::span<...>)` 后，参数为空时 `arguments.subspan(1)` 和 `arguments[0]` 都会越界访问。现在至少保证有一个占位程序名 |
-| `HOME` 层级错 | `SDL_GetPrefPath()` 比 `getFilesDir()` 多出 `org.openttd/OpenTTD` 两层，baseset 找不到 → `BaseGraphics::GetUsedSet()` 返回 `nullptr` → `LoadSpriteTables()` 直接解引用 |
+OpenTTD features multiple types of add-on content, which modify gameplay in different ways.
 
-两者都发生在视频驱动起来之前，所以既没有窗口也没有对话框。修复都在 `unix_main.cpp` 里，
-几十行以内：补一个占位程序名、换一个取目录的 API。
+Most types of add-on content can be downloaded within OpenTTD via the 'Check Online Content' button in the main menu.
 
-## 6. 已知限制 / 下一步
+Add-on content can also be installed manually, but that's more complicated; the [OpenTTD wiki](https://wiki.openttd.org/) may offer help with that, or the [OpenTTD directory structure guide](./docs/directory_structure.md).
 
-- [x] 启动、字体、触摸、双指平移/缩放、建造确认框、Ctrl/关闭按钮真机验证
-- [x] 建造确认框：确定/取消 + 预计费用，保留预览，覆盖多向路轨、桥梁和单点建造工具
-- [x] 屏幕 Ctrl 锁定按钮与关闭全部窗口按钮（原生工具栏，随 UI 缩放）
-- [ ] 右键：部分需要右键的取消/旋转操作仍依赖确认框或外接鼠标
-- [ ] 渲染：现在走 SDL 软件渲染，大存档会卡；可接 `sdl2_opengl_v.cpp` 的 GLES 后端
-- [ ] 多 ABI：只出了 arm64-v8a，armeabi-v7a 需要重编依赖
-- [ ] 正式签名 + 上架合规：OpenTTD 是 GPLv2，分发 APK 必须同时提供完整对应源码
-- [ ] 存档位置：现在在应用私有目录，卸载即丢；可以加 SAF 导出/导入
-- [ ] 音乐：打包 OpenMSX 或用 OPL 模拟
+### 1.5.1) Social Integration
 
-## 7. 目录
+OpenTTD has the ability to load plugins to integrate with Social Platforms like Steam, Discord, etc.
 
-```
-openttd-android/
-├── build.sh                     # 一键构建
-├── scripts/                     # 分步脚本
-├── patches/                     # 四个顺序补丁：基础移植 / 触摸 / 建造确认 / 工具栏按钮
-├── app/                         # Android 壳：Manifest / Java / res / assets
-├── external/                    # 源码、NDK、SDK、编译产物（可删，脚本会重建）
-└── dist/OpenTTD-16.0-arm64-v8a.apk
-```
+To enable such integration, the plugin for the specific platform has to be downloaded and stored in the `social_integration` folder.
 
-## 8. 真机测试清单
+See [OpenTTD's website](https://www.openttd.org), under Downloads, for what plugins are available.
 
-### 第一次用 adb
+### 1.6) OpenTTD directories
 
-1. 手机「设置 → 关于手机」，连点「版本号」7 次，解锁「开发者选项」
-2. 「设置 → 系统 → 开发者选项」，打开「USB 调试」
-3. 数据线连电脑（要能传数据的那种），手机弹窗点「一律允许」
-4. 电脑上装好 `platform-tools`，终端里确认设备在线：
+OpenTTD uses its own directory structure to store game data, add-on content etc.
 
-```bash
-adb devices
-# 应输出 xxxxxxxx    device
-```
+For more information, see the [directory structure guide](./docs/directory_structure.md).
 
-### 安装并抓日志
+### 1.7) Compiling OpenTTD
 
-```bash
-adb install -r dist/OpenTTD-16.0-arm64-v8a.apk
+If you want to compile OpenTTD from source, instructions can be found in [COMPILING.md](./COMPILING.md).
 
-adb logcat -c                    # 清掉旧日志
-# ... 手机上点开游戏，等它闪退 ...
-adb logcat -d -s OpenTTD SDL AndroidRuntime > openttd-logcat.txt
-```
+## 2.0) Contact and Community
 
-游戏自己会写一份启动日志到手机存储，文件管理器直接打开即可：
+'Official' channels
 
-`Android/data/org.openttd/files/openttd-log.txt`
+- [OpenTTD website](https://www.openttd.org)
+- [OpenTTD official Discord](https://discord.gg/openttd)
+- IRC chat using #openttd on irc.oftc.net [more info about our irc channel](https://wiki.openttd.org/en/Development/IRC%20channel)
+- [OpenTTD on Github](https://github.com/OpenTTD/) for code repositories and for reporting issues
+- [forum.openttd.org](https://forum.openttd.org/) - the primary community forum site for discussing OpenTTD and related games
+- [OpenTTD wiki](https://wiki.openttd.org/) community-maintained wiki, including topics like gameplay guide, detailed explanation of some game mechanics, how to use add-on content (mods) and much more
 
-日志是同步直接写入的（stdout/stderr 也重定向到同一文件），并带启动阶段标记：
+'Unofficial' channels
 
-```
---- OpenTTD Android start (argc=1) ---
-HOME=/storage/emulated/0/Android/data/org.openttd/files
-baseset .../baseset: present
-  openttd.grf: ok
-  OpenTTD-Sans.ttf: ok
-  opengfx-7.1/opengfx.obg: ok
-argv[0]=app_process
-[phase] calling openttd_main
-[phase] openttd_main enter
-[phase] after DeterminePaths/TarScanner
-[phase] after LoadFromConfig
-...
-```
+- the OpenTTD wiki has a [page listing OpenTTD communities](https://wiki.openttd.org/en/Community/Community) including some in languages other than English
 
-- 出现 `Error: ...` → OpenTTD 的 `UserError`，后面的一句就是原因（现在不会被 `_Exit` 截断）
-- 出现 `CRASH signal=11 addr=0x... pc=0x...` → 崩溃了，后面几行是 `libmain.so`/`libSDL2.so` 的加载基址，
-  `pc - 基址` 就是 so 内偏移，可以离线符号化
-- 出现 `TERMINATE` → 未捕获的 C++ 异常
-- 日志停在哪一行，就说明问题出在该行对应的步骤里
 
-### 测试项
+### 2.1) Multiplayer games
 
-1. 首次启动是否进入主菜单（不是黑屏/闪退）
-2. 主菜单文字是否是清晰矢量字，中文是否正常（设置 → 语言 → 简体中文）
-3. 单指点击按钮是否准确；拖动地图是否跟手
-4. 双指拖动平移、双指捏合缩放是否正常
-5. 新建游戏能否生成地图（OpenGFX 是否被正确识别）
-6. 铁路/公路/水运/机场的建造松手后确认框、预计费用、预览保留是否正确
-7. 主工具栏 `Ctrl` 按钮锁定/解锁是否生效（如 Ctrl 拆除保留轨道、Ctrl 相邻车站合并），
-   `X` 是否关闭所有未固定窗口并解除锁定
-8. 是否有声音（OpenSFX）
-9. 切后台再回来是否恢复
-10. 多人游戏能否连服务器
+You can play OpenTTD with others, either cooperatively or competitively.
 
-## 9. 许可
+See the [multiplayer documentation](./docs/multiplayer.md) for more details.
 
-OpenTTD 及 OpenGFX/OpenSFX 均为 **GPL v2**。分发本 APK 时你必须同时提供
-对应版本的完整源码（含本仓库的补丁）。不要把它当闭源作品发布。
+### 2.2) Contributing to OpenTTD
+
+We welcome contributors to OpenTTD.  More information for contributors can be found in [CONTRIBUTING.md](./CONTRIBUTING.md)
+
+### 2.3) Reporting bugs
+
+Good bug reports are very helpful.  We have a [guide to reporting bugs](./CONTRIBUTING.md#bug-reports) to help with this.
+
+Desyncs in multiplayer are complex to debug and report (some software development skils are required).
+Instructions can be found in [debugging and reporting desyncs](./docs/debugging_desyncs.md).
+
+### 2.4) Translating
+
+OpenTTD is translated into many languages.  Translations are added and updated via the [online translation tool](https://translator.openttd.org).
+
+## 3.0) Licensing
+
+OpenTTD is licensed under the GNU General Public License version 2.0.
+For the complete license text, see the file '[COPYING.md](./COPYING.md)'.
+This license applies to all files in this distribution, except as noted below.
+
+The squirrel implementation in `src/3rdparty/squirrel` is licensed under the Zlib license.
+See `src/3rdparty/squirrel/COPYRIGHT` for the complete license text.
+
+The md5 implementation in `src/3rdparty/md5` is licensed under the Zlib license.
+See the comments in the source files in `src/3rdparty/md5` for the complete license text.
+
+The fmt implementation in `src/3rdparty/fmt` is licensed under the MIT license.
+See `src/3rdparty/fmt/LICENSE.rst` for the complete license text.
+
+The nlohmann json implementation in `src/3rdparty/nlohmann` is licensed under the MIT license.
+See `src/3rdparty/nlohmann/LICENSE.MIT` for the complete license text.
+
+The OpenGL API in `src/3rdparty/opengl` is licensed under the MIT license.
+See `src/3rdparty/opengl/khrplatform.h` for the complete license text.
+
+The catch2 implementation in `src/3rdparty/catch2` is licensed under the Boost Software License, Version 1.0.
+See `src/3rdparty/catch2/LICENSE.txt` for the complete license text.
+
+The icu scriptrun implementation in `src/3rdparty/icu` is licensed under the Unicode license.
+See `src/3rdparty/icu/LICENSE` for the complete license text.
+
+The monocypher implementation in `src/3rdparty/monocypher` is licensed under the 2-clause BSD and CC-0 license.
+See `src/3rdparty/monocypher/LICENSE.md` for the complete license text.
+
+The OpenTTD Social Integration API in `src/3rdparty/openttd_social_integration_api` is licensed under the MIT license.
+See `src/3rdparty/openttd_social_integration_api/LICENSE` for the complete license text.
+
+The atomic datatype support detection in `cmake/3rdparty/llvm/CheckAtomic.cmake` is licensed under the Apache 2.0 license.
+See `cmake/3rdparty/llvm/LICENSE.txt` for the complete license text.
+
+## 4.0) Credits
+
+See [CREDITS.md](./CREDITS.md)
