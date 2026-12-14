@@ -1,0 +1,1032 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 6005a8c..db2bdfe 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -96,6 +96,8 @@ add_files(
+     bridge_map.cpp
+     bridge_map.h
+     bridge_type.h
++    build_confirmation_gui.cpp
++    build_confirmation_func.h
+     build_vehicle_gui.cpp
+     cachecheck.cpp
+     cargo_type.h
+diff --git a/src/airport_gui.cpp b/src/airport_gui.cpp
+index c282cda..c9a3539 100644
+--- a/src/airport_gui.cpp
++++ b/src/airport_gui.cpp
+@@ -144,7 +144,7 @@ struct BuildAirToolbarWindow : Window {
+ 	{
+ 		switch (this->last_user_action) {
+ 			case WID_AT_AIRPORT:
+-				PlaceAirport(tile);
++				VpStartPlaceSizing(tile, VPM_SINGLE_TILE, DDSP_BUILD_STATION);
+ 				break;
+ 
+ 			case WID_AT_DEMOLISH:
+@@ -167,8 +167,18 @@ struct BuildAirToolbarWindow : Window {
+ 
+ 	void OnPlaceMouseUp([[maybe_unused]] ViewportPlaceMethod select_method, ViewportDragDropSelectionProcess select_proc, [[maybe_unused]] Point pt, TileIndex start_tile, TileIndex end_tile) override
+ 	{
+-		if (pt.x != -1 && select_proc == DDSP_DEMOLISH_AREA) {
+-			GUIPlaceProcDragXY(select_proc, start_tile, end_tile);
++		if (pt.x == -1) return;
++		switch (select_proc) {
++			case DDSP_DEMOLISH_AREA:
++				GUIPlaceProcDragXY(select_proc, start_tile, end_tile);
++				break;
++
++			case DDSP_BUILD_STATION:
++				PlaceAirport(end_tile);
++				break;
++
++			default:
++				break;
+ 		}
+ 	}
+ 
+diff --git a/src/bridge_gui.cpp b/src/bridge_gui.cpp
+index 8c92043..d8ee3d5 100644
+--- a/src/bridge_gui.cpp
++++ b/src/bridge_gui.cpp
+@@ -17,6 +17,7 @@
+ #include "window_func.h"
+ #include "sound_func.h"
+ #include "gfx_func.h"
++#include "tilehighlight_func.h"
+ #include "tunnelbridge.h"
+ #include "sortlist_type.h"
+ #include "dropdown_func.h"
+@@ -192,6 +193,9 @@ public:
+ 	~BuildBridgeWindow() override
+ 	{
+ 		BuildBridgeWindow::last_sorting = this->bridges.GetListing();
++		/* Release the preview frozen while this picker was open. */
++		_thd.freeze = false;
++		MarkWholeScreenDirty();
+ 	}
+ 
+ 	void UpdateWidgetSize(WidgetID widget, Dimension &size, [[maybe_unused]] const Dimension &padding, [[maybe_unused]] Dimension &fill, [[maybe_unused]] Dimension &resize) override
+@@ -446,6 +450,8 @@ void ShowBuildBridgeWindow(TileIndex start, TileIndex end, TransportType transpo
+ 	}
+ 
+ 	if (!bl.empty()) {
++		/* Keep the dragged bridge preview visible while the bridge picker is open. */
++		_thd.freeze = true;
+ 		new BuildBridgeWindow(_build_bridge_desc, start, end, transport_type, railtype, roadtype, std::move(bl));
+ 	} else {
+ 		ShowErrorMessage(GetEncodedString(STR_ERROR_CAN_T_BUILD_BRIDGE_HERE), TileX(end) * TILE_SIZE, TileY(end) * TILE_SIZE, ret);
+diff --git a/src/build_confirmation_func.h b/src/build_confirmation_func.h
+new file mode 100644
+index 0000000..d7dbde6
+--- /dev/null
++++ b/src/build_confirmation_func.h
+@@ -0,0 +1,26 @@
++/*
++ * This file is part of OpenTTD.
++ * OpenTTD is free software; you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, version 2.
++ * OpenTTD is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details. You should have received a copy of the GNU General Public License along with OpenTTD. If not, see <https://www.gnu.org/licenses/old-licenses/gpl-2.0>.
++ */
++
++/** @file build_confirmation_func.h Transparent confirmation dialog for building anything on the map (Android touch UI). */
++
++#ifndef BUILD_CONFIRMATION_FUNC_H
++#define BUILD_CONFIRMATION_FUNC_H
++
++#include "stdafx.h"
++#include "economy_type.h"
++
++void ShowBuildConfirmationWindow();
++void ConfirmBuildConfirmationWindow();
++void HideBuildConfirmationWindow();
++bool ConfirmationWindowShown();
++bool BuildConfirmationWindowProcessViewportClick();
++bool ConfirmationWindowEstimatingCost();
++bool ConfirmationWindowHasEstimatedCost();
++void ConfirmationWindowSetEstimatedCost(Money cost);
++void ConfirmPlacingObject();
++
++#endif /* BUILD_CONFIRMATION_FUNC_H */
+diff --git a/src/build_confirmation_gui.cpp b/src/build_confirmation_gui.cpp
+new file mode 100644
+index 0000000..6e01641
+--- /dev/null
++++ b/src/build_confirmation_gui.cpp
+@@ -0,0 +1,349 @@
++/*
++ * This file is part of OpenTTD.
++ * OpenTTD is free software; you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, version 2.
++ * OpenTTD is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details. You should have received a copy of the GNU General Public License along with OpenTTD. If not, see <https://www.gnu.org/licenses/old-licenses/gpl-2.0>.
++ */
++
++/** @file build_confirmation_gui.cpp Transparent confirmation dialog for building anything on the map.
++ *  Ported from pelya/openttd-android's touch UI for OpenTTD 16.
++ */
++
++#include "stdafx.h"
++#include "string_func.h"
++#include "strings_func.h"
++#include "window_func.h"
++#include "tile_type.h"
++#include "widget_type.h"
++#include "window_gui.h"
++#include "gfx_func.h"
++#include "tilehighlight_func.h"
++#include "viewport_func.h"
++#include "zoom_func.h"
++#include "settings_type.h"
++#include "error.h"
++#include "build_confirmation_func.h"
++#include "map_func.h"
++
++#include "table/strings.h"
++
++#include "safeguards.h"
++
++/** Widget numbers for the confirmation popup. */
++enum BuildConfirmationWidgets : WidgetID {
++	WID_BC_VIEWPORT = 0, ///< Whole popup viewport; top half = OK, bottom half = Cancel.
++};
++
++/** Widget numbers for the estimated cost window. */
++enum BuildInfoWidgets : WidgetID {
++	WID_BC_PRICE = 0, ///< Estimated price panel.
++};
++
++static bool _confirmation_cost_valid = false;
++
++static EncodedString GetEstimatedCostString(Money cost)
++{
++	StringID msg = STR_MESSAGE_ESTIMATED_COST;
++	if (cost < 0) {
++		cost = -cost;
++		msg = STR_MESSAGE_ESTIMATED_INCOME;
++	}
++	return GetEncodedString(msg, cost);
++}
++
++static constexpr std::initializer_list<NWidgetPart> _nested_build_info_widgets = {
++	NWidget(WWT_PANEL, Colours::Grey, WID_BC_PRICE), EndContainer(),
++};
++
++static WindowDesc _build_info_desc(
++	WindowPosition::Manual, {}, 0, 0,
++	WindowClass::BuildConfirmation, WindowClass::None,
++	{WindowDefaultFlag::NoFocus, WindowDefaultFlag::NoClose},
++	_nested_build_info_widgets
++);
++
++/** Window showing the estimated cost of the pending build action. */
++struct BuildInfoWindow : public Window {
++	static Money cost;
++
++	BuildInfoWindow() : Window(_build_info_desc)
++	{
++		this->InitNested(1);
++		this->flags.Reset(WindowFlag::WhiteBorder);
++	}
++
++	Point OnInitialPosition(int16_t sm_width, [[maybe_unused]] int16_t sm_height, [[maybe_unused]] int window_number) override
++	{
++		Point pt;
++		pt.y = GetMainViewTop();
++		const Window *toolbar = FindWindowById(WindowClass::MainToolbar, 0);
++		pt.x = _screen.width - sm_width - (toolbar != nullptr ? toolbar->width : 0);
++		return pt;
++	}
++
++	void UpdateWidgetSize(WidgetID widget, Dimension &size, [[maybe_unused]] const Dimension &padding, [[maybe_unused]] Dimension &fill, [[maybe_unused]] Dimension &resize) override
++	{
++		if (widget != WID_BC_PRICE) return;
++		EncodedString msg = GetEstimatedCostString(BuildInfoWindow::cost);
++		Dimension d = GetStringBoundingBox(msg.GetDecodedString());
++		size.width = static_cast<int>(d.width) + 12;
++		size.height = static_cast<int>(d.height) + 8;
++	}
++
++	void DrawWidget(const Rect &r, WidgetID widget) const override
++	{
++		if (widget != WID_BC_PRICE) return;
++		DrawFrameRect(r, Colours::Grey, {});
++		EncodedString msg = GetEstimatedCostString(BuildInfoWindow::cost);
++		DrawStringMultiLine(r, msg.GetDecodedString(), TextColour::FromString, {AlignmentH::Centre, AlignmentV::Middle});
++	}
++};
++
++Money BuildInfoWindow::cost = 0;
++
++/** Saved tile-highlight state while the confirmation dialog is open. */
++static TileHighlightData _saved_thd;
++static bool _saved_thd_valid = false;
++
++/**
++ * Close the dialog windows without touching the saved placement state.
++ * Callers must reset BuildConfirmationWindow::shown themselves.
++ */
++static void CloseBuildConfirmationWindows()
++{
++	CloseWindowById(WindowClass::BuildConfirmation, 0);
++	CloseWindowById(WindowClass::BuildConfirmation, 1);
++}
++
++/** Transparent confirmation dialog shown under the cursor after selecting a build area. */
++struct BuildConfirmationWindow : public Window {
++	static bool shown;          ///< Whether the dialog is currently shown.
++	static bool estimating_cost; ///< True while asking the command system for a cost estimate.
++
++	BuildConfirmationWindow(WindowDesc &desc) : Window(desc)
++	{
++		/* Keep the full highlight state (selection, draw style/direction etc.) so the
++		 * dragged build preview stays visible and confirming uses exactly that preview. */
++		_saved_thd = _thd;
++		_saved_thd_valid = true;
++		_thd.freeze = true;
++
++		this->InitNested(0);
++
++		NWidgetViewport *nvp = this->GetWidget<NWidgetViewport>(WID_BC_VIEWPORT);
++		this->left = _cursor.pos.x - this->width / 2;
++		this->top = _cursor.pos.y - this->height / 4;
++
++		const Window *mw = GetMainWindow();
++		if (mw != nullptr && mw->viewport != nullptr) {
++			nvp->InitializeViewport(this, INVALID_TILE, mw->viewport->zoom);
++			Point pt;
++			pt.x = mw->viewport->scrollpos_x + ScaleByZoom(_cursor.pos.x - mw->viewport->left - nvp->current_x / 2, mw->viewport->zoom);
++			pt.y = mw->viewport->scrollpos_y + ScaleByZoom(_cursor.pos.y - mw->viewport->top - nvp->current_y / 4, mw->viewport->zoom);
++			this->viewport->scrollpos_x = pt.x;
++			this->viewport->scrollpos_y = pt.y;
++			this->viewport->dest_scrollpos_x = pt.x;
++			this->viewport->dest_scrollpos_y = pt.y;
++			this->viewport->virtual_left = pt.x;
++			this->viewport->virtual_top = pt.y;
++			nvp->UpdateViewportCoordinates(this);
++		}
++		nvp->disp_flags.Set(NWidgetDisplayFlag::ShadeDimmed);
++
++		BuildConfirmationWindow::shown = true;
++		BuildConfirmationWindow::estimating_cost = true;
++		_confirmation_cost_valid = false;
++		BuildInfoWindow::cost = 0;
++
++		/*
++		 * 估算费用：以估算模式执行一次放置流程。命令系统在估算模式下不会真正执行命令、
++		 * 也不会调用成功回调，只会通过 ShowEstimatedCostOrIncome 回报价格。
++		 */
++		/* A bridge first opens the bridge-type picker; there is no single command to estimate here. */
++		if (_thd.select_proc != DDSP_BUILD_BRIDGE) {
++			ConfirmPlacingObject();
++			CloseWindowByClass(WindowClass::ErrorMessage);
++		}
++		_thd = _saved_thd;
++		_thd.freeze = true;
++		BuildConfirmationWindow::estimating_cost = false;
++
++		this->SetDirty();
++		MarkWholeScreenDirty();
++	}
++
++	~BuildConfirmationWindow()
++	{
++		BuildConfirmationWindow::shown = false;
++		if (!BuildConfirmationWindow::estimating_cost) {
++			_saved_thd_valid = false;
++			_thd.freeze = false;
++		}
++	}
++
++	void UpdateWidgetSize(WidgetID widget, Dimension &size, [[maybe_unused]] const Dimension &padding, [[maybe_unused]] Dimension &fill, [[maybe_unused]] Dimension &resize) override
++	{
++		if (widget != WID_BC_VIEWPORT) return;
++		Dimension ok = GetStringBoundingBox(GetEncodedString(STR_BUTTON_OK).GetDecodedString());
++		Dimension cancel = GetStringBoundingBox(GetEncodedString(STR_BUTTON_CANCEL).GetDecodedString());
++		int text_w = std::max(ok.width, cancel.width);
++		int text_h = std::max(ok.height, cancel.height);
++		size.width = std::max<int>(text_w * 3 + 40, 160);
++		size.height = std::max<int>(text_h * 5 + 40, 140);
++	}
++
++	void DrawButton(int top, int height, StringID str)
++	{
++		Rect r = {0, top, this->width - 1, top + height - 1};
++		DrawFrameRect(r, Colours::Grey, FrameFlag::BorderOnly);
++
++		EncodedString msg = GetEncodedString(str);
++		Dimension d = GetStringBoundingBox(msg.GetDecodedString());
++		Rect tr = {
++			this->width / 2 - static_cast<int>(d.width) / 2 - 6,
++			top + height / 2 - static_cast<int>(d.height) / 2 - 2,
++			this->width / 2 + static_cast<int>(d.width) / 2 + 6,
++			top + height / 2 + static_cast<int>(d.height) / 2 + 2
++		};
++		DrawFrameRect(tr, Colours::Grey, {});
++		DrawStringMultiLine(tr, msg.GetDecodedString(), TextColour::FromString, {AlignmentH::Centre, AlignmentV::Middle});
++	}
++
++	void OnPaint() override
++	{
++		this->DrawWidgets();
++
++		int half = this->height / 2;
++		this->DrawButton(0, half - 1, STR_BUTTON_OK);
++		this->DrawButton(half, this->height - half, STR_BUTTON_CANCEL);
++	}
++
++	void OnClick(Point pt, [[maybe_unused]] WidgetID widget, [[maybe_unused]] int click_count) override
++	{
++		NWidgetViewport *nvp = this->GetWidget<NWidgetViewport>(WID_BC_VIEWPORT);
++		if (pt.y <= nvp->current_y / 2) {
++			ConfirmBuildConfirmationWindow();
++		} else {
++			ResetObjectToPlace();
++			CloseWindowByClass(WindowClass::ErrorMessage);
++		}
++	}
++};
++
++bool BuildConfirmationWindow::shown = false;
++bool BuildConfirmationWindow::estimating_cost = false;
++
++static constexpr std::initializer_list<NWidgetPart> _nested_build_confirmation_widgets = {
++	NWidget(NWID_VIEWPORT, Colours::Invalid, WID_BC_VIEWPORT), SetMinimalSize(220, 150), SetResize(1, 1), SetFill(1, 1),
++};
++
++static WindowDesc _build_confirmation_desc(
++	WindowPosition::Manual, {}, 0, 0,
++	WindowClass::BuildConfirmation, WindowClass::None,
++	{WindowDefaultFlag::NoFocus, WindowDefaultFlag::NoClose},
++	_nested_build_confirmation_widgets
++);
++
++/**
++ * Show the build confirmation window under the cursor, or execute directly when not needed.
++ */
++void ShowBuildConfirmationWindow()
++{
++	if (ConfirmationWindowEstimatingCost()) return;
++
++	HideBuildConfirmationWindow();
++
++	/* On desktop Shift still means "estimate only"; on touch we always confirm. */
++	if (_shift_pressed) {
++		ConfirmPlacingObject();
++		return;
++	}
++
++	new BuildConfirmationWindow(_build_confirmation_desc);
++	if (_confirmation_cost_valid) new BuildInfoWindow();
++}
++
++/** Destroy the build confirmation window; this does not cancel the current action. */
++void HideBuildConfirmationWindow()
++{
++	if (ConfirmationWindowEstimatingCost()) return;
++	if (!BuildConfirmationWindow::shown) return;
++
++	BuildConfirmationWindow::shown = false;
++	_saved_thd_valid = false;
++	_confirmation_cost_valid = false;
++	_thd.freeze = false;
++	CloseBuildConfirmationWindows();
++	MarkWholeScreenDirty();
++}
++
++/**
++ * Execute the pending placement for real (the OK button was pressed).
++ * Restores the highlight state captured when the dialog opened before calling OnPlaceMouseUp.
++ */
++void ConfirmBuildConfirmationWindow()
++{
++	if (ConfirmationWindowEstimatingCost()) return;
++
++	TileHighlightData snapshot = _saved_thd;
++	bool valid = _saved_thd_valid;
++
++	/* Close the dialog before executing so success callbacks (e.g. ResetObjectToPlace)
++	 * do not try to hide the dialog again. */
++	if (BuildConfirmationWindow::shown) {
++		BuildConfirmationWindow::shown = false;
++		_saved_thd_valid = false;
++		CloseBuildConfirmationWindows();
++	}
++
++	if (!valid) {
++		ResetObjectToPlace();
++		return;
++	}
++
++	_thd = snapshot;
++	_thd.freeze = false;
++	MarkWholeScreenDirty();
++	ConfirmPlacingObject();
++}
++
++bool ConfirmationWindowShown()
++{
++	return BuildConfirmationWindow::shown;
++}
++
++/**
++ * Route a viewport click to the confirmation dialog, or dismiss it when clicking elsewhere.
++ * @return true when the click was consumed by the confirmation dialog.
++ */
++bool BuildConfirmationWindowProcessViewportClick()
++{
++	if (!BuildConfirmationWindow::shown) return false;
++
++	Window *w = FindWindowById(WindowClass::BuildConfirmation, 0);
++	if (w != nullptr && IsInsideBS(_cursor.pos.x, w->left, w->width) && IsInsideBS(_cursor.pos.y, w->top, w->height)) {
++		Point pt = {_cursor.pos.x - w->left, _cursor.pos.y - w->top};
++		w->OnClick(pt, WID_BC_VIEWPORT, 1);
++		return true;
++	}
++
++	/* Click outside the dialog: dismiss it and consume the click. */
++	HideBuildConfirmationWindow();
++	return true;
++}
++
++bool ConfirmationWindowEstimatingCost()
++{
++	return BuildConfirmationWindow::estimating_cost;
++}
++
++void ConfirmationWindowSetEstimatedCost(Money cost)
++{
++	BuildInfoWindow::cost = cost;
++	_confirmation_cost_valid = true;
++}
++
++bool ConfirmationWindowHasEstimatedCost()
++{
++	return _confirmation_cost_valid;
++}
+diff --git a/src/command.cpp b/src/command.cpp
+index 0dbeeb2..e607ad7 100644
+--- a/src/command.cpp
++++ b/src/command.cpp
+@@ -60,6 +60,8 @@
+ 
+ #include "table/strings.h"
+ 
++#include "build_confirmation_func.h"
++
+ #include "safeguards.h"
+ 
+ 
+@@ -203,15 +205,17 @@ std::tuple<bool, bool, bool> CommandHelperBase::InternalPostBefore(Commands cmd,
+ 	 * However, in case of incoming network commands,
+ 	 * map generation or the pause button we do want
+ 	 * to execute. */
+-	bool estimate_only = _shift_pressed && IsLocalCompany() && !_generating_world && !network_command && !flags.Test(CommandFlag::NoEst);
++	bool estimate_only = (_shift_pressed || ConfirmationWindowEstimatingCost()) && IsLocalCompany() && !_generating_world && !network_command && !flags.Test(CommandFlag::NoEst);
+ 
+ 	/* We're only sending the command, so don't do
+ 	 * fancy things for 'success'. */
+ 	bool only_sending = _networking && !network_command;
+ 
+ 	if (_pause_mode.Any() && !IsCommandAllowedWhilePaused(cmd) && !estimate_only) {
+-		ShowErrorMessage(GetEncodedString(err_message), GetEncodedString(STR_ERROR_NOT_ALLOWED_WHILE_PAUSED),
+-			WarningLevel::Info, TileX(tile) * TILE_SIZE, TileY(tile) * TILE_SIZE);
++		if (!ConfirmationWindowEstimatingCost()) {
++			ShowErrorMessage(GetEncodedString(err_message), GetEncodedString(STR_ERROR_NOT_ALLOWED_WHILE_PAUSED),
++				WarningLevel::Info, TileX(tile) * TILE_SIZE, TileY(tile) * TILE_SIZE);
++		}
+ 		return { true, estimate_only, only_sending };
+ 	} else {
+ 		return { false, estimate_only, only_sending };
+@@ -233,8 +237,8 @@ void CommandHelperBase::InternalPostResult(CommandCost &res, TileIndex tile, boo
+ 	int y = TileY(tile) * TILE_SIZE;
+ 
+ 	if (res.Failed()) {
+-		/* Only show the error when it's for us. */
+-		if (estimate_only || (IsLocalCompany() && err_message != 0 && my_cmd)) {
++		/* Only show the error when it's for us; suppress it while estimating cost for the touch confirmation popup. */
++		if (!ConfirmationWindowEstimatingCost() && (estimate_only || (IsLocalCompany() && err_message != 0 && my_cmd))) {
+ 			ShowErrorMessage(GetEncodedString(err_message), x, y, res);
+ 		}
+ 	} else if (estimate_only) {
+diff --git a/src/dock_gui.cpp b/src/dock_gui.cpp
+index 799f01d..46b6256 100644
+--- a/src/dock_gui.cpp
++++ b/src/dock_gui.cpp
+@@ -17,6 +17,7 @@
+ #include "vehicle_func.h"
+ #include "sound_func.h"
+ #include "viewport_func.h"
++#include "build_confirmation_func.h"
+ #include "gfx_func.h"
+ #include "company_func.h"
+ #include "slope_func.h"
+@@ -200,7 +201,7 @@ struct BuildDocksToolbarWindow : Window {
+ 				break;
+ 
+ 			case WID_DT_LOCK: // Build lock button
+-				Command<Commands::BuildLock>::Post(STR_ERROR_CAN_T_BUILD_LOCKS, CcBuildDocks, tile);
++				VpStartPlaceSizing(tile, VPM_SINGLE_TILE, DDSP_SINGLE_TILE);
+ 				break;
+ 
+ 			case WID_DT_DEMOLISH: // Demolish aka dynamite button
+@@ -208,29 +209,15 @@ struct BuildDocksToolbarWindow : Window {
+ 				break;
+ 
+ 			case WID_DT_DEPOT: // Build depot button
+-				Command<Commands::BuildShipDepot>::Post(STR_ERROR_CAN_T_BUILD_SHIP_DEPOT, CcBuildDocks, tile, _ship_depot_direction);
++				VpStartPlaceSizing(tile, VPM_SINGLE_TILE, DDSP_SINGLE_TILE);
+ 				break;
+ 
+-			case WID_DT_STATION: { // Build station button
+-				/* Determine the watery part of the dock. */
+-				DiagDirection dir = GetInclinedSlopeDirection(GetTileSlope(tile));
+-				TileIndex tile_to = (dir != DiagDirection::Invalid ? TileAddByDiagDir(tile, ReverseDiagDir(dir)) : tile);
+-
+-				bool adjacent = _ctrl_pressed;
+-				auto proc = [=](bool test, StationID to_join) -> bool {
+-					if (test) {
+-						return Command<Commands::BuildDock>::Do(CommandFlagsToDCFlags(GetCommandFlags<Commands::BuildDock>()), tile, StationID::Invalid(), adjacent).Succeeded();
+-					} else {
+-						return Command<Commands::BuildDock>::Post(STR_ERROR_CAN_T_BUILD_DOCK_HERE, CcBuildDocks, tile, to_join, adjacent);
+-					}
+-				};
+-
+-				ShowSelectStationIfNeeded(TileArea(tile, tile_to), proc);
++			case WID_DT_STATION: // Build station button
++				VpStartPlaceSizing(tile, VPM_SINGLE_TILE, DDSP_BUILD_STATION);
+ 				break;
+-			}
+ 
+ 			case WID_DT_BUOY: // Build buoy button
+-				Command<Commands::BuildBuoy>::Post(STR_ERROR_CAN_T_POSITION_BUOY_HERE, CcBuildDocks, tile);
++				VpStartPlaceSizing(tile, VPM_SINGLE_TILE, DDSP_SINGLE_TILE);
+ 				break;
+ 
+ 			case WID_DT_RIVER: // Build river button (in scenario editor)
+@@ -238,7 +225,7 @@ struct BuildDocksToolbarWindow : Window {
+ 				break;
+ 
+ 			case WID_DT_BUILD_AQUEDUCT: // Build aqueduct button
+-				Command<Commands::BuildBridge>::Post(STR_ERROR_CAN_T_BUILD_AQUEDUCT_HERE, CcBuildBridge, tile, GetOtherAqueductEnd(tile), TransportType::Water, 0, INVALID_RAILTYPE, INVALID_ROADTYPE);
++				VpStartPlaceSizing(tile, VPM_SINGLE_TILE, DDSP_SINGLE_TILE);
+ 				break;
+ 
+ 			default: NOT_REACHED();
+@@ -247,7 +234,17 @@ struct BuildDocksToolbarWindow : Window {
+ 
+ 	void OnPlaceDrag(ViewportPlaceMethod select_method, [[maybe_unused]] ViewportDragDropSelectionProcess select_proc, [[maybe_unused]] Point pt) override
+ 	{
+-		VpSelectTilesWithMethod(pt.x, pt.y, select_method);
++		switch (this->last_clicked_widget) {
++			case WID_DT_BUILD_AQUEDUCT:
++			case WID_DT_LOCK:
++			case WID_DT_STATION:
++				this->OnPlacePresize(pt, TileVirtXY(pt.x, pt.y));
++				break;
++
++			default:
++				VpSelectTilesWithMethod(pt.x, pt.y, select_method);
++				break;
++		}
+ 	}
+ 
+ 	Point OnInitialPosition(int16_t sm_width, [[maybe_unused]] int16_t sm_height, [[maybe_unused]] int window_number) override
+@@ -273,6 +270,47 @@ struct BuildDocksToolbarWindow : Window {
+ 					Command<Commands::BuildCanal>::Post(STR_ERROR_CAN_T_PLACE_RIVERS, CcPlaySound_CONSTRUCTION_WATER, end_tile, start_tile, WaterClass::River, _ctrl_pressed);
+ 					break;
+ 
++				case DDSP_BUILD_STATION: {
++					bool adjacent = _ctrl_pressed;
++					auto proc = [=](bool test, StationID to_join) -> bool {
++						if (test) {
++							return Command<Commands::BuildDock>::Do(CommandFlagsToDCFlags(GetCommandFlags<Commands::BuildDock>()), start_tile, StationID::Invalid(), adjacent).Succeeded();
++						} else {
++							return Command<Commands::BuildDock>::Post(STR_ERROR_CAN_T_BUILD_DOCK_HERE, CcBuildDocks, start_tile, to_join, adjacent);
++						}
++					};
++					ShowSelectStationIfNeeded(TileArea(start_tile, end_tile), proc);
++					if (!ConfirmationWindowEstimatingCost() && _settings_client.gui.persistent_buildingtools) VpStartPreSizing();
++					break;
++				}
++
++				case DDSP_SINGLE_TILE:
++					switch (this->last_clicked_widget) {
++						case WID_DT_LOCK: { // Build lock button
++							TileIndex middle_tile = start_tile;
++							if (start_tile != end_tile) middle_tile = TileAddByDiagDir(start_tile, DiagdirBetweenTiles(start_tile, end_tile));
++							Command<Commands::BuildLock>::Post(STR_ERROR_CAN_T_BUILD_LOCKS, CcBuildDocks, middle_tile);
++							if (!ConfirmationWindowEstimatingCost() && _settings_client.gui.persistent_buildingtools) VpStartPreSizing();
++							break;
++						}
++
++						case WID_DT_DEPOT: // Build depot button
++							Command<Commands::BuildShipDepot>::Post(STR_ERROR_CAN_T_BUILD_SHIP_DEPOT, CcBuildDocks, end_tile, _ship_depot_direction);
++							break;
++
++						case WID_DT_BUOY: // Build buoy button
++							Command<Commands::BuildBuoy>::Post(STR_ERROR_CAN_T_POSITION_BUOY_HERE, CcBuildDocks, end_tile);
++							break;
++
++						case WID_DT_BUILD_AQUEDUCT: // Build aqueduct button
++							Command<Commands::BuildBridge>::Post(STR_ERROR_CAN_T_BUILD_AQUEDUCT_HERE, CcBuildBridge, start_tile, GetOtherAqueductEnd(start_tile), TransportType::Water, 0, INVALID_RAILTYPE, INVALID_ROADTYPE);
++							if (!ConfirmationWindowEstimatingCost() && _settings_client.gui.persistent_buildingtools) VpStartPreSizing();
++							break;
++
++						default: NOT_REACHED();
++					}
++					break;
++
+ 				default: break;
+ 			}
+ 		}
+diff --git a/src/misc_gui.cpp b/src/misc_gui.cpp
+index ad5c73a..3754121 100644
+--- a/src/misc_gui.cpp
++++ b/src/misc_gui.cpp
+@@ -41,6 +41,8 @@
+ 
+ #include "table/strings.h"
+ 
++#include "build_confirmation_func.h"
++
+ #include "safeguards.h"
+ 
+ 
+@@ -489,6 +491,10 @@ void ShowAboutWindow()
+  */
+ void ShowEstimatedCostOrIncome(Money cost, int x, int y)
+ {
++	if (ConfirmationWindowEstimatingCost()) {
++		ConfirmationWindowSetEstimatedCost(cost);
++		return;
++	}
+ 	StringID msg = STR_MESSAGE_ESTIMATED_COST;
+ 
+ 	if (cost < 0) {
+diff --git a/src/rail_gui.cpp b/src/rail_gui.cpp
+index e4d1dc3..7e4851b 100644
+--- a/src/rail_gui.cpp
++++ b/src/rail_gui.cpp
+@@ -16,6 +16,7 @@
+ #include "station_gui.h"
+ #include "terraform_gui.h"
+ #include "viewport_func.h"
++#include "build_confirmation_func.h"
+ #include "command_func.h"
+ #include "waypoint_func.h"
+ #include "newgrf_badge_gui.h"
+@@ -712,7 +713,7 @@ struct BuildRailToolbarWindow : Window {
+ 				break;
+ 
+ 			case WID_RAT_BUILD_DEPOT:
+-				Command<Commands::BuildRailDepot>::Post(STR_ERROR_CAN_T_BUILD_TRAIN_DEPOT, CcRailDepot, tile, _cur_railtype, _build_depot_direction);
++				VpStartPlaceSizing(tile, VPM_SINGLE_TILE, DDSP_SINGLE_TILE);
+ 				break;
+ 
+ 			case WID_RAT_BUILD_WAYPOINT:
+@@ -732,7 +733,7 @@ struct BuildRailToolbarWindow : Window {
+ 				break;
+ 
+ 			case WID_RAT_BUILD_TUNNEL:
+-				Command<Commands::BuildTunnel>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcBuildRailTunnel, tile, TransportType::Rail, _cur_railtype, INVALID_ROADTYPE);
++				VpStartPlaceSizing(tile, VPM_SINGLE_TILE, DDSP_SINGLE_TILE);
+ 				break;
+ 
+ 			case WID_RAT_CONVERT_RAIL:
+@@ -748,6 +749,11 @@ struct BuildRailToolbarWindow : Window {
+ 		/* no dragging if you have pressed the convert button */
+ 		if (FindWindowById(WindowClass::BuildSignal, 0) != nullptr && _convert_signal_button && this->IsWidgetLowered(WID_RAT_BUILD_SIGNALS)) return;
+ 
++		if (this->last_user_action == WID_RAT_BUILD_TUNNEL) {
++			this->OnPlacePresize(pt, TileVirtXY(pt.x, pt.y));
++			return;
++		}
++
+ 		VpSelectTilesWithMethod(pt.x, pt.y, select_method);
+ 	}
+ 
+@@ -761,6 +767,21 @@ struct BuildRailToolbarWindow : Window {
+ 		if (pt.x != -1) {
+ 			switch (select_proc) {
+ 				default: NOT_REACHED();
++				case DDSP_SINGLE_TILE:
++					switch (this->last_user_action) {
++						case WID_RAT_BUILD_DEPOT:
++							Command<Commands::BuildRailDepot>::Post(STR_ERROR_CAN_T_BUILD_TRAIN_DEPOT, CcRailDepot, end_tile, _cur_railtype, _build_depot_direction);
++							break;
++
++						case WID_RAT_BUILD_TUNNEL:
++							Command<Commands::BuildTunnel>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcBuildRailTunnel, start_tile, TransportType::Rail, _cur_railtype, INVALID_ROADTYPE);
++							if (!ConfirmationWindowEstimatingCost() && _settings_client.gui.persistent_buildingtools) VpStartPreSizing();
++							break;
++
++						default: NOT_REACHED();
++					}
++					break;
++
+ 				case DDSP_BUILD_BRIDGE:
+ 					if (!_settings_client.gui.persistent_buildingtools) ResetObjectToPlace();
+ 					ShowBuildBridgeWindow(start_tile, end_tile, TransportType::Rail, _cur_railtype, INVALID_ROADTYPE);
+diff --git a/src/road_gui.cpp b/src/road_gui.cpp
+index 8dea2ca..8e38a36 100644
+--- a/src/road_gui.cpp
++++ b/src/road_gui.cpp
+@@ -13,6 +13,7 @@
+ #include "station_gui.h"
+ #include "terraform_gui.h"
+ #include "viewport_func.h"
++#include "build_confirmation_func.h"
+ #include "command_func.h"
+ #include "road_cmd.h"
+ #include "station_func.h"
+@@ -695,8 +696,7 @@ struct BuildRoadToolbarWindow : Window {
+ 				break;
+ 
+ 			case WID_ROT_DEPOT:
+-				Command<Commands::BuildRoadDepot>::Post(GetRoadTypeInfo(this->roadtype)->strings.err_depot, CcRoadDepot,
+-						tile, _cur_roadtype, _road_depot_orientation);
++				VpStartPlaceSizing(tile, VPM_SINGLE_TILE, DDSP_SINGLE_TILE);
+ 				break;
+ 
+ 			case WID_ROT_BUILD_WAYPOINT:
+@@ -716,8 +716,7 @@ struct BuildRoadToolbarWindow : Window {
+ 				break;
+ 
+ 			case WID_ROT_BUILD_TUNNEL:
+-				Command<Commands::BuildTunnel>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcBuildRoadTunnel,
+-						tile, TransportType::Road, INVALID_RAILTYPE, _cur_roadtype);
++				VpStartPlaceSizing(tile, VPM_SINGLE_TILE, DDSP_SINGLE_TILE);
+ 				break;
+ 
+ 			case WID_ROT_CONVERT_ROAD:
+@@ -751,6 +750,11 @@ struct BuildRoadToolbarWindow : Window {
+ 
+ 	void OnPlaceDrag(ViewportPlaceMethod select_method, [[maybe_unused]] ViewportDragDropSelectionProcess select_proc, [[maybe_unused]] Point pt) override
+ 	{
++		if (this->last_started_action == WID_ROT_BUILD_TUNNEL) {
++			this->OnPlacePresize(pt, TileVirtXY(pt.x, pt.y));
++			return;
++		}
++
+ 		/* Here we update the end tile flags
+ 		 * of the road placement actions.
+ 		 * At first we reset the end halfroad
+@@ -798,6 +802,23 @@ struct BuildRoadToolbarWindow : Window {
+ 		if (pt.x != -1) {
+ 			switch (select_proc) {
+ 				default: NOT_REACHED();
++				case DDSP_SINGLE_TILE:
++					switch (this->last_started_action) {
++						case WID_ROT_DEPOT:
++							Command<Commands::BuildRoadDepot>::Post(GetRoadTypeInfo(this->roadtype)->strings.err_depot, CcRoadDepot,
++									end_tile, _cur_roadtype, _road_depot_orientation);
++							break;
++
++						case WID_ROT_BUILD_TUNNEL:
++							Command<Commands::BuildTunnel>::Post(STR_ERROR_CAN_T_BUILD_TUNNEL_HERE, CcBuildRoadTunnel,
++									start_tile, TransportType::Road, INVALID_RAILTYPE, _cur_roadtype);
++							if (!ConfirmationWindowEstimatingCost() && _settings_client.gui.persistent_buildingtools) VpStartPreSizing();
++							break;
++
++						default: NOT_REACHED();
++					}
++					break;
++
+ 				case DDSP_BUILD_BRIDGE:
+ 					if (!_settings_client.gui.persistent_buildingtools) ResetObjectToPlace();
+ 					ShowBuildBridgeWindow(start_tile, end_tile, TransportType::Road, INVALID_RAILTYPE, _cur_roadtype);
+diff --git a/src/tilehighlight_func.h b/src/tilehighlight_func.h
+index f1f7af7..9425ddb 100644
+--- a/src/tilehighlight_func.h
++++ b/src/tilehighlight_func.h
+@@ -24,6 +24,7 @@ void ResetObjectToPlace();
+ void VpSelectTilesWithMethod(int x, int y, ViewportPlaceMethod method);
+ void VpStartDragging(ViewportDragDropSelectionProcess process);
+ void VpStartPlaceSizing(TileIndex tile, ViewportPlaceMethod method, ViewportDragDropSelectionProcess process);
++void VpStartPreSizing();
+ void VpSetPresizeRange(TileIndex from, TileIndex to);
+ void VpSetPlaceSizingLimit(int limit);
+ 
+diff --git a/src/video/sdl2_v.cpp b/src/video/sdl2_v.cpp
+index a341d22..d716ae1 100644
+--- a/src/video/sdl2_v.cpp
++++ b/src/video/sdl2_v.cpp
+@@ -22,6 +22,7 @@
+ #include "../window_gui.h"
+ #include "../tilehighlight_func.h"
+ #include "../viewport_func.h"
++#include "../build_confirmation_func.h"
+ #include "sdl2_v.h"
+ #include <SDL.h>
+ #ifdef __EMSCRIPTEN__
+@@ -585,6 +586,7 @@ static void HandleAndroidTouch(const SDL_Event &ev, SDL_Window *win)
+ 				_touch.pan_x = cx;
+ 				_touch.pan_y = cy;
+ 				if (dx != 0.0f || dy != 0.0f) {
++					if (ConfirmationWindowShown()) HideBuildConfirmationWindow();
+ 					Window *mw = GetMainWindow();
+ 					if (mw != nullptr && mw->viewport != nullptr) {
+ 						Point delta = { -static_cast<int>(dx), -static_cast<int>(dy) };
+@@ -596,10 +598,12 @@ static void HandleAndroidTouch(const SDL_Event &ev, SDL_Window *win)
+ 				float dist = AndroidGetTwoFingerDistance();
+ 				if (_touch.pinch_dist > 1.0f && dist > 1.0f) {
+ 					if (dist > _touch.pinch_dist * 1.25f) {
+-							AndroidZoomMainViewport(static_cast<int>(cx), static_cast<int>(cy), true);
++						if (ConfirmationWindowShown()) HideBuildConfirmationWindow();
++						AndroidZoomMainViewport(static_cast<int>(cx), static_cast<int>(cy), true);
+ 						_touch.pinch_dist = dist;
+ 					} else if (dist * 1.25f < _touch.pinch_dist) {
+-							AndroidZoomMainViewport(static_cast<int>(cx), static_cast<int>(cy), false);
++						if (ConfirmationWindowShown()) HideBuildConfirmationWindow();
++						AndroidZoomMainViewport(static_cast<int>(cx), static_cast<int>(cy), false);
+ 						_touch.pinch_dist = dist;
+ 					}
+ 				}
+diff --git a/src/viewport.cpp b/src/viewport.cpp
+index 1ef83d7..bc2e0ee 100644
+--- a/src/viewport.cpp
++++ b/src/viewport.cpp
+@@ -91,6 +91,7 @@
+ #include "network/network_func.h"
+ #include "framerate_type.h"
+ #include "viewport_cmd.h"
++#include "build_confirmation_func.h"
+ 
+ #include <forward_list>
+ #include <stack>
+@@ -2479,6 +2480,8 @@ static void PlaceObject()
+ 	Point pt;
+ 	Window *w;
+ 
++	if (BuildConfirmationWindowProcessViewportClick()) return;
++
+ 	pt = GetTileBelowCursor();
+ 	if (pt.x == -1) return;
+ 
+@@ -2812,23 +2815,33 @@ void VpStartPlaceSizing(TileIndex tile, ViewportPlaceMethod method, ViewportDrag
+ {
+ 	_thd.select_method = method;
+ 	_thd.select_proc   = process;
+-	_thd.selend.x = TileX(tile) * TILE_SIZE;
+-	_thd.selstart.x = TileX(tile) * TILE_SIZE;
+-	_thd.selend.y = TileY(tile) * TILE_SIZE;
+-	_thd.selstart.y = TileY(tile) * TILE_SIZE;
+ 
+-	/* Needed so several things (road, autoroad, bridges, ...) are placed correctly.
+-	 * In effect, placement starts from the centre of a tile
+-	 */
+-	if (method == VPM_X_OR_Y || method == VPM_FIX_X || method == VPM_FIX_Y) {
+-		_thd.selend.x += TILE_SIZE / 2;
+-		_thd.selend.y += TILE_SIZE / 2;
+-		_thd.selstart.x += TILE_SIZE / 2;
+-		_thd.selstart.y += TILE_SIZE / 2;
++	const bool single_tile = (method == VPM_SINGLE_TILE);
++	/* Presize tools (tunnels, docks, locks, aqueducts) already computed their highlight
++	 * from OnPlacePresize(); keep that selection so the preview is not lost on click. */
++	const bool keep_presize = single_tile && ((_thd.place_mode & HT_DRAG_MASK) == HT_SPECIAL);
++
++	if (!keep_presize) {
++		_thd.selend.x = TileX(tile) * TILE_SIZE;
++		_thd.selstart.x = TileX(tile) * TILE_SIZE;
++		_thd.selend.y = TileY(tile) * TILE_SIZE;
++		_thd.selstart.y = TileY(tile) * TILE_SIZE;
++
++		/* Needed so several things (road, autoroad, bridges, ...) are placed correctly.
++		 * In effect, placement starts from the centre of a tile
++		 */
++		if (method == VPM_X_OR_Y || method == VPM_FIX_X || method == VPM_FIX_Y) {
++			_thd.selend.x += TILE_SIZE / 2;
++			_thd.selend.y += TILE_SIZE / 2;
++			_thd.selstart.x += TILE_SIZE / 2;
++			_thd.selstart.y += TILE_SIZE / 2;
++		}
+ 	}
+ 
+ 	HighLightStyle others = _thd.place_mode & ~(HT_DRAG_MASK | HT_DIR_MASK);
+-	if ((_thd.place_mode & HT_DRAG_MASK) == HT_RECT) {
++	if (single_tile) {
++		/* Keep the tool's original highlight mode (and size for multi-tile objects like airports). */
++	} else if ((_thd.place_mode & HT_DRAG_MASK) == HT_RECT) {
+ 		_thd.place_mode = HT_SPECIAL | others;
+ 		_thd.next_drawstyle = HT_RECT | others;
+ 	} else if (_thd.place_mode & (HT_RAIL | HT_LINE)) {
+@@ -2884,7 +2897,7 @@ void VpSetPresizeRange(TileIndex from, TileIndex to)
+ 	}
+ }
+ 
+-static void VpStartPreSizing()
++void VpStartPreSizing()
+ {
+ 	_thd.selend.x = -1;
+ 	_special_mouse_mode = SpecialMouseMode::Presize;
+@@ -3342,6 +3355,11 @@ void VpSelectTilesWithMethod(int x, int y, ViewportPlaceMethod method)
+ 	int limit = 0;
+ 
+ 	switch (method) {
++		case VPM_SINGLE_TILE:
++			_thd.selstart.x = x;
++			_thd.selstart.y = y;
++			break;
++
+ 		case VPM_X_OR_Y: // drag in X or Y direction
+ 			if (abs(sy - y) < abs(sx - x)) {
+ 				y = sy;
+@@ -3490,6 +3508,7 @@ EventState VpHandlePlaceSizingDrag()
+ 
+ 	/* while dragging execute the drag procedure of the corresponding window (mostly VpSelectTilesWithMethod() ) */
+ 	if (_left_button_down) {
++		HideBuildConfirmationWindow();
+ 		if (_special_mouse_mode == SpecialMouseMode::Dragging) {
+ 			/* Only register a drag event when the mouse moved. */
+ 			if (_thd.new_pos.x == _thd.selstart.x && _thd.new_pos.y == _thd.selstart.y) return EventState::Handled;
+@@ -3503,7 +3522,12 @@ EventState VpHandlePlaceSizingDrag()
+ 
+ 	/* Mouse button released. */
+ 	_special_mouse_mode = SpecialMouseMode::None;
+-	if (_special_mouse_mode == SpecialMouseMode::Dragging) return EventState::Handled;
++
++	if (_thd.select_method == VPM_SINGLE_TILE) {
++		HideMeasurementTooltips();
++		ShowBuildConfirmationWindow();
++		return EventState::Handled;
++	}
+ 
+ 	/* Keep the selected tool, but reset it to the original mode. */
+ 	HighLightStyle others = _thd.place_mode & ~(HT_DRAG_MASK | HT_DIR_MASK);
+@@ -3519,7 +3543,11 @@ EventState VpHandlePlaceSizingDrag()
+ 	SetTileSelectSize(1, 1);
+ 
+ 	HideMeasurementTooltips();
+-	w->OnPlaceMouseUp(_thd.select_method, _thd.select_proc, _thd.selend, TileVirtXY(_thd.selstart.x, _thd.selstart.y), TileVirtXY(_thd.selend.x, _thd.selend.y));
++
++	/* Show the confirmation popup (or execute immediately). The draw style and
++	 * selection are still intact here, so the preview can be frozen while the
++	 * dialog is open and reused when the user confirms. */
++	ShowBuildConfirmationWindow();
+ 
+ 	return EventState::Handled;
+ }
+@@ -3588,9 +3616,23 @@ void SetObjectToPlace(CursorID icon, PaletteID pal, HighLightStyle mode, WindowC
+ 	SetCursor(icon, pal);
+ }
+ 
++/** Execute the pending placement for real; called from the confirmation dialog. */
++void ConfirmPlacingObject()
++{
++	Window *w = _thd.GetCallbackWnd();
++	if (w == nullptr) {
++		ResetObjectToPlace();
++		return;
++	}
++
++	HideMeasurementTooltips();
++	w->OnPlaceMouseUp(_thd.select_method, _thd.select_proc, _thd.selend, TileVirtXY(_thd.selstart.x, _thd.selstart.y), TileVirtXY(_thd.selend.x, _thd.selend.y));
++}
++
+ /** Reset the cursor and mouse mode handling back to default (normal cursor, only clicking in windows). */
+ void ResetObjectToPlace()
+ {
++	if (ConfirmationWindowShown()) HideBuildConfirmationWindow();
+ 	SetObjectToPlace(SPR_CURSOR_MOUSE, PAL_NONE, HT_NONE, WindowClass::MainWindow, 0);
+ }
+ 
+diff --git a/src/viewport_type.h b/src/viewport_type.h
+index 208a4a3..75fc706 100644
+--- a/src/viewport_type.h
++++ b/src/viewport_type.h
+@@ -109,6 +109,7 @@ enum ViewportPlaceMethod : uint8_t {
+ 	VPM_FIX_VERTICAL    =    6, ///< drag only in vertical direction
+ 	VPM_X_LIMITED       =    7, ///< Drag only in X axis with limited size
+ 	VPM_Y_LIMITED       =    8, ///< Drag only in Y axis with limited size
++	VPM_SINGLE_TILE     =    9, ///< Drag around the screen, selecting only the end tile
+ 	VPM_RAILDIRS        = 0x40, ///< all rail directions
+ 	VPM_SIGNALDIRS      = 0x80, ///< similar to VMP_RAILDIRS, but with different cursor
+ };
+@@ -151,6 +152,9 @@ enum ViewportDragDropSelectionProcess : uint8_t {
+ 	DDSP_REMOVE_BUSSTOP,       ///< Road stop removal (buses)
+ 	DDSP_REMOVE_TRUCKSTOP,     ///< Road stop removal (trucks)
+ 	DDSP_CONVERT_ROAD,         ///< Road conversion
++
++	/* Single tile actions (touch UI confirmation) */
++	DDSP_SINGLE_TILE,          ///< Single tile build action
+ };
+ 
+ 
+diff --git a/src/window_type.h b/src/window_type.h
+index 6e154c4..3cf0b5e 100644
+--- a/src/window_type.h
++++ b/src/window_type.h
+@@ -411,6 +411,13 @@ enum class WindowClass : uint16_t {
+ 	 */
+ 	BuildBridge,
+ 
++	/**
++	 * Touch build confirmation popup; %Window numbers:
++	 *   - 0 = confirmation dialog
++	 *   - 1 = estimated cost display
++	 */
++	BuildConfirmation,
++
+ 	/**
+ 	 * Build station; %Window numbers:
+ 	 *   - #TransportType::Air = #AirportPickerWidgets

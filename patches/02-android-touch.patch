@@ -1,0 +1,267 @@
+diff --git a/src/video/sdl2_v.cpp b/src/video/sdl2_v.cpp
+index 46253bf..a341d22 100644
+--- a/src/video/sdl2_v.cpp
++++ b/src/video/sdl2_v.cpp
+@@ -19,6 +19,9 @@
+ #include "../fileio_func.h"
+ #include "../framerate_type.h"
+ #include "../window_func.h"
++#include "../window_gui.h"
++#include "../tilehighlight_func.h"
++#include "../viewport_func.h"
+ #include "sdl2_v.h"
+ #include <SDL.h>
+ #ifdef __EMSCRIPTEN__
+@@ -414,12 +417,241 @@ static uint ConvertSdlKeycodeIntoMy(SDL_Keycode kc)
+ 	return key;
+ }
+ 
++
++#ifdef __ANDROID__
++#include <map>
++
++/**
++ * Android 触摸手势：
++ *   - 单指点按 -> 鼠标左键点击
++ *   - 单指拖动 -> 鼠标左键拖动（拉框建造等）
++ *   - 双指拖动 -> 平移主视口
++ *   - 双指捏合 -> 缩放主视口
++ */
++namespace {
++
++/** Touch state for translating single-finger taps/drags and two-finger pans. */
++enum class AndroidTouchMode {
++	None,       ///< No fingers down.
++	Pending,    ///< One finger down, not yet moved enough to be a drag.
++	Pressed,    ///< One finger down and the left mouse button has been pressed.
++	Pan,        ///< Two fingers down; panning the main viewport.
++	Suppressed, ///< Ignore fingers until all are lifted (after a pan or extra fingers).
++};
++
++struct AndroidTouchState {
++	AndroidTouchMode mode = AndroidTouchMode::None;
++	std::map<SDL_FingerID, std::pair<float, float>> fingers;
++	SDL_FingerID primary = 0;
++	float start_x = 0.0f, start_y = 0.0f;
++	float last_x = 0.0f, last_y = 0.0f;
++	float pan_x = 0.0f, pan_y = 0.0f;
++	float pinch_dist = 0.0f;
++	int win_w = 1, win_h = 1;
++};
++
++AndroidTouchState _touch;
++
++void AndroidPushMouseMotion(SDL_Window *win, int x, int y, bool left_down)
++{
++	SDL_Event ev{};
++	ev.type = SDL_MOUSEMOTION;
++	ev.motion.timestamp = SDL_GetTicks();
++	ev.motion.windowID = SDL_GetWindowID(win);
++	ev.motion.which = 0;
++	ev.motion.state = left_down ? SDL_BUTTON_LMASK : 0;
++	ev.motion.x = x;
++	ev.motion.y = y;
++	ev.motion.xrel = 0;
++	ev.motion.yrel = 0;
++	SDL_PushEvent(&ev);
++}
++
++void AndroidPushMouseButton(SDL_Window *win, int x, int y, bool down, Uint8 button)
++{
++	SDL_Event ev{};
++	ev.type = down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
++	ev.button.timestamp = SDL_GetTicks();
++	ev.button.windowID = SDL_GetWindowID(win);
++	ev.button.which = 0;
++	ev.button.button = button;
++	ev.button.state = down ? SDL_PRESSED : SDL_RELEASED;
++	ev.button.clicks = 1;
++	ev.button.x = x;
++	ev.button.y = y;
++	SDL_PushEvent(&ev);
++}
++
++void AndroidGetTwoFingerCenter(float *cx, float *cy)
++{
++	float x = 0.0f, y = 0.0f;
++	for (const auto &f : _touch.fingers) {
++		x += f.second.first;
++		y += f.second.second;
++	}
++	*cx = x / 2.0f;
++	*cy = y / 2.0f;
++}
++
++float AndroidGetTwoFingerDistance()
++{
++	if (_touch.fingers.size() != 2) return 0.0f;
++	auto it = _touch.fingers.begin();
++	auto it2 = std::next(it);
++	float dx = it2->second.first - it->second.first;
++	float dy = it2->second.second - it->second.second;
++	return std::sqrt(dx * dx + dy * dy);
++}
++
++/** Zoom the main viewport in or out around a screen position. */
++void AndroidZoomMainViewport(int cx, int cy, bool zoom_in)
++{
++	Window *mw = GetMainWindow();
++	if (mw == nullptr || mw->viewport == nullptr) return;
++
++	/* Clamp the zoom anchor into the main viewport so pinching near a toolbar still works. */
++	const Viewport &vp = *mw->viewport;
++	int x = Clamp(cx, vp.left + 1, vp.left + vp.width - 1);
++	int y = Clamp(cy, vp.top + 1, vp.top + vp.height - 1);
++
++	Point saved_cursor = _cursor.pos;
++	_cursor.pos = {x, y};
++	ZoomInOrOutToCursorWindow(zoom_in, mw);
++	_cursor.pos = saved_cursor;
++}
++
++/**
++ * Translate Android finger events into the mouse events OpenTTD expects.
++ *  - Single finger tap: left click.
++ *  - Single finger drag: left button drag (building area selection etc.).
++ *  - Two finger drag: pan the main viewport without disturbing the current tool.
++ */
++static void HandleAndroidTouch(const SDL_Event &ev, SDL_Window *win)
++{
++	if (win == nullptr) return;
++	SDL_GetWindowSize(win, &_touch.win_w, &_touch.win_h);
++
++	switch (ev.type) {
++		case SDL_FINGERDOWN: {
++			float x = ev.tfinger.x * _touch.win_w;
++			float y = ev.tfinger.y * _touch.win_h;
++			_touch.fingers[ev.tfinger.fingerId] = { x, y };
++
++			if (_touch.fingers.size() == 1) {
++				_touch.mode = AndroidTouchMode::Pending;
++				_touch.primary = ev.tfinger.fingerId;
++				_touch.start_x = _touch.last_x = x;
++				_touch.start_y = _touch.last_y = y;
++				AndroidPushMouseMotion(win, (int)x, (int)y, false);
++			} else if (_touch.fingers.size() == 2) {
++				if (_touch.mode == AndroidTouchMode::Pressed) {
++					/* A single-finger drag was in progress; abort it instead of releasing it as a build click. */
++					ResetObjectToPlace();
++					AndroidPushMouseButton(win, (int)_touch.last_x, (int)_touch.last_y, false, SDL_BUTTON_LEFT);
++				}
++				_touch.mode = AndroidTouchMode::Pan;
++				AndroidGetTwoFingerCenter(&_touch.pan_x, &_touch.pan_y);
++				_touch.pinch_dist = AndroidGetTwoFingerDistance();
++			} else {
++				_touch.mode = AndroidTouchMode::Suppressed;
++			}
++			break;
++		}
++
++		case SDL_FINGERMOTION: {
++			auto it = _touch.fingers.find(ev.tfinger.fingerId);
++			if (it == _touch.fingers.end()) break;
++			float x = ev.tfinger.x * _touch.win_w;
++			float y = ev.tfinger.y * _touch.win_h;
++			it->second = { x, y };
++
++			if (_touch.mode == AndroidTouchMode::Pending && ev.tfinger.fingerId == _touch.primary) {
++				if (std::abs(x - _touch.start_x) + std::abs(y - _touch.start_y) > 10.0f) {
++					_touch.mode = AndroidTouchMode::Pressed;
++					AndroidPushMouseButton(win, (int)_touch.start_x, (int)_touch.start_y, true, SDL_BUTTON_LEFT);
++					AndroidPushMouseMotion(win, (int)x, (int)y, true);
++					_touch.last_x = x;
++					_touch.last_y = y;
++				}
++			} else if (_touch.mode == AndroidTouchMode::Pressed && ev.tfinger.fingerId == _touch.primary) {
++				AndroidPushMouseMotion(win, (int)x, (int)y, true);
++				_touch.last_x = x;
++				_touch.last_y = y;
++			} else if (_touch.mode == AndroidTouchMode::Pan && _touch.fingers.size() == 2) {
++				float cx, cy;
++				AndroidGetTwoFingerCenter(&cx, &cy);
++				float dx = cx - _touch.pan_x;
++				float dy = cy - _touch.pan_y;
++				_touch.pan_x = cx;
++				_touch.pan_y = cy;
++				if (dx != 0.0f || dy != 0.0f) {
++					Window *mw = GetMainWindow();
++					if (mw != nullptr && mw->viewport != nullptr) {
++						Point delta = { -static_cast<int>(dx), -static_cast<int>(dy) };
++						mw->OnScroll(delta);
++					}
++				}
++
++				/* Pinch to zoom: one zoom step each time the finger distance changes by 25%. */
++				float dist = AndroidGetTwoFingerDistance();
++				if (_touch.pinch_dist > 1.0f && dist > 1.0f) {
++					if (dist > _touch.pinch_dist * 1.25f) {
++							AndroidZoomMainViewport(static_cast<int>(cx), static_cast<int>(cy), true);
++						_touch.pinch_dist = dist;
++					} else if (dist * 1.25f < _touch.pinch_dist) {
++							AndroidZoomMainViewport(static_cast<int>(cx), static_cast<int>(cy), false);
++						_touch.pinch_dist = dist;
++					}
++				}
++			}
++			break;
++		}
++
++		case SDL_FINGERUP: {
++			auto it = _touch.fingers.find(ev.tfinger.fingerId);
++			float x = it != _touch.fingers.end() ? it->second.first : ev.tfinger.x * _touch.win_w;
++			float y = it != _touch.fingers.end() ? it->second.second : ev.tfinger.y * _touch.win_h;
++			_touch.fingers.erase(ev.tfinger.fingerId);
++
++			if (_touch.mode == AndroidTouchMode::Pending && ev.tfinger.fingerId == _touch.primary) {
++				/* Tap: click on release. */
++				AndroidPushMouseMotion(win, (int)x, (int)y, false);
++				AndroidPushMouseButton(win, (int)x, (int)y, true, SDL_BUTTON_LEFT);
++				AndroidPushMouseButton(win, (int)x, (int)y, false, SDL_BUTTON_LEFT);
++				_touch.mode = AndroidTouchMode::None;
++			} else if (_touch.mode == AndroidTouchMode::Pressed && ev.tfinger.fingerId == _touch.primary) {
++				AndroidPushMouseMotion(win, (int)x, (int)y, true);
++				AndroidPushMouseButton(win, (int)x, (int)y, false, SDL_BUTTON_LEFT);
++				_touch.mode = AndroidTouchMode::None;
++			} else if (_touch.mode == AndroidTouchMode::Pan) {
++				/* Keep ignoring the remaining finger until everything is lifted. */
++				_touch.mode = AndroidTouchMode::Suppressed;
++			}
++
++			if (_touch.fingers.empty()) {
++				_touch.mode = AndroidTouchMode::None;
++			}
++			break;
++		}
++
++		default:
++			break;
++	}
++}
++
++} // namespace
++#endif /* __ANDROID__ */
++
+ bool VideoDriver_SDL_Base::PollEvent()
+ {
+ 	SDL_Event ev;
+ 
+ 	if (!SDL_PollEvent(&ev)) return false;
+ 
++#ifdef __ANDROID__
++	HandleAndroidTouch(ev, this->sdl_window);
++#endif
++
+ 	switch (ev.type) {
+ 		case SDL_MOUSEMOTION: {
+ 			int32_t x = ev.motion.x;
+@@ -579,6 +811,10 @@ static std::optional<std::string_view> InitializeSDL()
+ 	SDL_SetHint(SDL_HINT_APP_NAME, "OpenTTD");
+ #endif
+ 
++#ifdef __ANDROID__
++	/* We translate touch events to mouse events ourselves (see HandleAndroidTouch). */
++	SDL_SetHintWithPriority(SDL_HINT_TOUCH_MOUSE_EVENTS, "0", SDL_HINT_OVERRIDE);
++#endif
+ 	if (SDL_InitSubSystem(SDL_INIT_VIDEO) < 0) return SDL_GetError();
+ 	return std::nullopt;
+ }

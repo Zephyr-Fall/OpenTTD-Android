@@ -1,0 +1,451 @@
+diff --git a/src/gfx.cpp b/src/gfx.cpp
+index ccb55bf..3b1768d 100644
+--- a/src/gfx.cpp
++++ b/src/gfx.cpp
+@@ -37,6 +37,7 @@ Support8bpp _support8bpp; ///< State of the support for 8bpp graphics.
+ CursorVars _cursor;
+ bool _ctrl_pressed;   ///< Is Ctrl pressed?
+ bool _shift_pressed;  ///< Is Shift pressed?
++bool _touch_ctrl_locked = false; ///< Toggle-lock state of the on-screen Ctrl button.
+ uint16_t _game_speed = 100; ///< Current game-speed; 100 is 1x, 0 is infinite.
+ bool _left_button_down;     ///< Is left mouse button pressed?
+ bool _left_button_clicked;  ///< Is left mouse button clicked?
+diff --git a/src/gfx_func.h b/src/gfx_func.h
+index fdbc8fb..f3b4491 100644
+--- a/src/gfx_func.h
++++ b/src/gfx_func.h
+@@ -52,6 +52,7 @@ extern bool _fullscreen;
+ extern Support8bpp _support8bpp;
+ extern CursorVars _cursor;
+ extern bool _ctrl_pressed;   ///< Is Ctrl pressed?
++extern bool _touch_ctrl_locked; ///< Toggle-lock state of the on-screen Ctrl button.
+ extern bool _shift_pressed;  ///< Is Shift pressed?
+ extern uint16_t _game_speed;
+ 
+diff --git a/src/lang/english.txt b/src/lang/english.txt
+index 39b2480..dedb44b 100644
+--- a/src/lang/english.txt
++++ b/src/lang/english.txt
+@@ -6071,3 +6071,8 @@ STR_BADGE_CONFIG_FILTERS                                        :{WHITE}Badge Fi
+ STR_BADGE_CONFIG_PREVIEW                                        :Preview Image
+ STR_BADGE_CONFIG_NAME                                           :Name
+ STR_BADGE_FILTER_ANY_LABEL                                      :Any {STRING}
++
++STR_TABLET_CLOSE                                                :{BLACK}X
++STR_TABLET_CLOSE_TOOLTIP                                        :{BLACK}Close all opened windows (except pinned ones)
++STR_TABLET_CTRL                                                 :{BLACK}{TINY_FONT}Ctrl
++STR_TABLET_CTRL_TOOLTIP                                         :{BLACK}Use it for actions that use the "CTRL" key
+diff --git a/src/toolbar_gui.cpp b/src/toolbar_gui.cpp
+index 2fde868..b59d10e 100644
+--- a/src/toolbar_gui.cpp
++++ b/src/toolbar_gui.cpp
+@@ -11,6 +11,7 @@
+ #include "core/geometry_func.hpp"
+ #include "gui.h"
+ #include "spritecache.h"
++#include "gfx_func.h"
+ #include "window_gui.h"
+ #include "window_func.h"
+ #include "viewport_func.h"
+@@ -1206,6 +1207,41 @@ static CallBackFunction ToolbarSwitchClick(Window *w)
+ 	return CallBackFunction::None;
+ }
+ 
++/* --- On-screen Ctrl modifier and close-all-windows buttons --- */
++
++/** Widget ID of the Ctrl button in the currently active toolbar. */
++static WidgetID ToolbarCtrlWidgetId()
++{
++	return _game_mode == GameMode::Editor ? (WidgetID)WID_TE_CTRL : (WidgetID)WID_TN_CTRL;
++}
++
++/** Toggle the touch Ctrl lock. The button stays lowered while locked, like holding Ctrl on a keyboard. */
++static CallBackFunction ToolbarCtrlClick(Window *w)
++{
++	_touch_ctrl_locked = !_touch_ctrl_locked;
++	_ctrl_pressed = _touch_ctrl_locked;
++	WidgetID ctrl = ToolbarCtrlWidgetId();
++	w->SetWidgetLoweredState(ctrl, _ctrl_pressed);
++	w->SetWidgetDirty(ctrl);
++	HandleCtrlChanged();
++	SndClickBeep();
++	return CallBackFunction::None;
++}
++
++/** Close all non-pinned windows and release the touch Ctrl lock. */
++static CallBackFunction ToolbarDeleteClick(Window *w)
++{
++	CloseNonVitalWindows();
++	_touch_ctrl_locked = false;
++	_ctrl_pressed = false;
++	WidgetID ctrl = ToolbarCtrlWidgetId();
++	w->SetWidgetLoweredState(ctrl, false);
++	w->SetWidgetDirty(ctrl);
++	HandleCtrlChanged();
++	SndClickBeep();
++	return CallBackFunction::None;
++}
++
+ /* --- Scenario editor specific handlers. */
+ 
+ /**
+@@ -1389,7 +1425,7 @@ public:
+ 	 */
+ 	bool IsButton(WidgetType type) const
+ 	{
+-		return type == WWT_IMGBTN || type == WWT_IMGBTN_2 || type == WWT_PUSHIMGBTN;
++		return type == WWT_IMGBTN || type == WWT_IMGBTN_2 || type == WWT_PUSHIMGBTN || type == WWT_TEXTBTN || type == WWT_PUSHTXTBTN;
+ 	}
+ 
+ 	void SetupSmallestSize(Window *w) override
+@@ -1522,8 +1558,8 @@ public:
+ class NWidgetMainToolbarContainer : public NWidgetToolbarContainer {
+ 	const WidgetID *GetButtonArrangement(uint &width, uint &arrangeable_count, uint &button_count, uint &spacer_count) const override
+ 	{
+-		static const uint SMALLEST_ARRANGEMENT = 14;
+-		static const uint BIGGEST_ARRANGEMENT  = 20;
++		static const uint SMALLEST_ARRANGEMENT = 16;
++		static const uint BIGGEST_ARRANGEMENT  = 22;
+ 
+ 		/* The number of buttons of each row of the toolbar should match the number of items which we want to be visible.
+ 		 * The total number of buttons should be equal to arrangeable_count * 2.
+@@ -1531,7 +1567,7 @@ class NWidgetMainToolbarContainer : public NWidgetToolbarContainer {
+ 		 * pause button appearing on the right of the lower toolbar and weird resizing of the widgets even if there is
+ 		 * enough space.
+ 		 */
+-		static const WidgetID arrange14[] = {
++		static const WidgetID arrange16[] = {
+ 			WID_TN_PAUSE,
+ 			WID_TN_FAST_FORWARD,
+ 			WID_TN_TRAINS,
+@@ -1545,6 +1581,8 @@ class NWidgetMainToolbarContainer : public NWidgetToolbarContainer {
+ 			WID_TN_WATER,
+ 			WID_TN_AIR,
+ 			WID_TN_LANDSCAPE,
++			WID_TN_CTRL,
++			WID_TN_DELETE,
+ 			WID_TN_SWITCH_BAR,
+ 			/* lower toolbar */
+ 			WID_TN_SETTINGS,
+@@ -1560,9 +1598,11 @@ class NWidgetMainToolbarContainer : public NWidgetToolbarContainer {
+ 			WID_TN_MUSIC_SOUND,
+ 			WID_TN_MESSAGES,
+ 			WID_TN_HELP,
++			WID_TN_CTRL,
++			WID_TN_DELETE,
+ 			WID_TN_SWITCH_BAR,
+ 		};
+-		static const WidgetID arrange15[] = {
++		static const WidgetID arrange17[] = {
+ 			WID_TN_PAUSE,
+ 			WID_TN_FAST_FORWARD,
+ 			WID_TN_SMALL_MAP,
+@@ -1577,6 +1617,8 @@ class NWidgetMainToolbarContainer : public NWidgetToolbarContainer {
+ 			WID_TN_LANDSCAPE,
+ 			WID_TN_ZOOM_IN,
+ 			WID_TN_ZOOM_OUT,
++			WID_TN_CTRL,
++			WID_TN_DELETE,
+ 			WID_TN_SWITCH_BAR,
+ 			/* lower toolbar */
+ 			WID_TN_PAUSE,
+@@ -1593,9 +1635,11 @@ class NWidgetMainToolbarContainer : public NWidgetToolbarContainer {
+ 			WID_TN_MUSIC_SOUND,
+ 			WID_TN_MESSAGES,
+ 			WID_TN_HELP,
++			WID_TN_CTRL,
++			WID_TN_DELETE,
+ 			WID_TN_SWITCH_BAR,
+ 		};
+-		static const WidgetID arrange16[] = {
++		static const WidgetID arrange18[] = {
+ 			WID_TN_PAUSE,
+ 			WID_TN_FAST_FORWARD,
+ 			WID_TN_SETTINGS,
+@@ -1611,6 +1655,8 @@ class NWidgetMainToolbarContainer : public NWidgetToolbarContainer {
+ 			WID_TN_LANDSCAPE,
+ 			WID_TN_ZOOM_IN,
+ 			WID_TN_ZOOM_OUT,
++			WID_TN_CTRL,
++			WID_TN_DELETE,
+ 			WID_TN_SWITCH_BAR,
+ 			/* lower toolbar */
+ 			WID_TN_PAUSE,
+@@ -1628,9 +1674,11 @@ class NWidgetMainToolbarContainer : public NWidgetToolbarContainer {
+ 			WID_TN_HELP,
+ 			WID_TN_ZOOM_IN,
+ 			WID_TN_ZOOM_OUT,
++			WID_TN_CTRL,
++			WID_TN_DELETE,
+ 			WID_TN_SWITCH_BAR,
+ 		};
+-		static const WidgetID arrange17[] = {
++		static const WidgetID arrange19[] = {
+ 			WID_TN_PAUSE,
+ 			WID_TN_FAST_FORWARD,
+ 			WID_TN_SETTINGS,
+@@ -1647,6 +1695,8 @@ class NWidgetMainToolbarContainer : public NWidgetToolbarContainer {
+ 			WID_TN_LANDSCAPE,
+ 			WID_TN_ZOOM_IN,
+ 			WID_TN_ZOOM_OUT,
++			WID_TN_CTRL,
++			WID_TN_DELETE,
+ 			WID_TN_SWITCH_BAR,
+ 			/* lower toolbar */
+ 			WID_TN_PAUSE,
+@@ -1665,9 +1715,11 @@ class NWidgetMainToolbarContainer : public NWidgetToolbarContainer {
+ 			WID_TN_HELP,
+ 			WID_TN_ZOOM_IN,
+ 			WID_TN_ZOOM_OUT,
++			WID_TN_CTRL,
++			WID_TN_DELETE,
+ 			WID_TN_SWITCH_BAR,
+ 		};
+-		static const WidgetID arrange18[] = {
++		static const WidgetID arrange20[] = {
+ 			WID_TN_PAUSE,
+ 			WID_TN_FAST_FORWARD,
+ 			WID_TN_SETTINGS,
+@@ -1685,6 +1737,8 @@ class NWidgetMainToolbarContainer : public NWidgetToolbarContainer {
+ 			WID_TN_LANDSCAPE,
+ 			WID_TN_ZOOM_IN,
+ 			WID_TN_ZOOM_OUT,
++			WID_TN_CTRL,
++			WID_TN_DELETE,
+ 			WID_TN_SWITCH_BAR,
+ 			/* lower toolbar */
+ 			WID_TN_PAUSE,
+@@ -1704,9 +1758,11 @@ class NWidgetMainToolbarContainer : public NWidgetToolbarContainer {
+ 			WID_TN_HELP,
+ 			WID_TN_ZOOM_IN,
+ 			WID_TN_ZOOM_OUT,
++			WID_TN_CTRL,
++			WID_TN_DELETE,
+ 			WID_TN_SWITCH_BAR,
+ 		};
+-		static const WidgetID arrange19[] = {
++		static const WidgetID arrange21[] = {
+ 			WID_TN_PAUSE,
+ 			WID_TN_FAST_FORWARD,
+ 			WID_TN_SETTINGS,
+@@ -1725,6 +1781,8 @@ class NWidgetMainToolbarContainer : public NWidgetToolbarContainer {
+ 			WID_TN_MUSIC_SOUND,
+ 			WID_TN_ZOOM_IN,
+ 			WID_TN_ZOOM_OUT,
++			WID_TN_CTRL,
++			WID_TN_DELETE,
+ 			WID_TN_SWITCH_BAR,
+ 			/* lower toolbar */
+ 			WID_TN_PAUSE,
+@@ -1745,9 +1803,11 @@ class NWidgetMainToolbarContainer : public NWidgetToolbarContainer {
+ 			WID_TN_HELP,
+ 			WID_TN_ZOOM_IN,
+ 			WID_TN_ZOOM_OUT,
++			WID_TN_CTRL,
++			WID_TN_DELETE,
+ 			WID_TN_SWITCH_BAR,
+ 		};
+-		static const WidgetID arrange20[] = {
++		static const WidgetID arrange22[] = {
+ 			WID_TN_PAUSE,
+ 			WID_TN_FAST_FORWARD,
+ 			WID_TN_SETTINGS,
+@@ -1767,6 +1827,8 @@ class NWidgetMainToolbarContainer : public NWidgetToolbarContainer {
+ 			WID_TN_GOAL,
+ 			WID_TN_ZOOM_IN,
+ 			WID_TN_ZOOM_OUT,
++			WID_TN_CTRL,
++			WID_TN_DELETE,
+ 			WID_TN_SWITCH_BAR,
+ 			/* lower toolbar */
+ 			WID_TN_PAUSE,
+@@ -1788,6 +1850,8 @@ class NWidgetMainToolbarContainer : public NWidgetToolbarContainer {
+ 			WID_TN_HELP,
+ 			WID_TN_ZOOM_IN,
+ 			WID_TN_ZOOM_OUT,
++			WID_TN_CTRL,
++			WID_TN_DELETE,
+ 			WID_TN_SWITCH_BAR,
+ 		};
+ 		static const WidgetID arrange_all[] = {
+@@ -1820,7 +1884,9 @@ class NWidgetMainToolbarContainer : public NWidgetToolbarContainer {
+ 			WID_TN_LANDSCAPE,
+ 			WID_TN_MUSIC_SOUND,
+ 			WID_TN_MESSAGES,
+-			WID_TN_HELP
++			WID_TN_HELP,
++			WID_TN_CTRL,
++			WID_TN_DELETE
+ 		};
+ 
+ 		/* If at least BIGGEST_ARRANGEMENT fit, just spread all the buttons nicely */
+@@ -1833,7 +1899,7 @@ class NWidgetMainToolbarContainer : public NWidgetToolbarContainer {
+ 		}
+ 
+ 		/* Introduce the split toolbar */
+-		static const WidgetID * const arrangements[] = { arrange14, arrange15, arrange16, arrange17, arrange18, arrange19, arrange20 };
++		static const WidgetID * const arrangements[] = { arrange16, arrange17, arrange18, arrange19, arrange20, arrange21, arrange22 };
+ 
+ 		button_count = arrangeable_count = full_buttons;
+ 		spacer_count = this->spacers;
+@@ -1883,6 +1949,8 @@ class NWidgetScenarioToolbarContainer : public NWidgetToolbarContainer {
+ 			WID_TE_SIGNS,
+ 			WID_TE_MUSIC_SOUND,
+ 			WID_TE_HELP,
++			WID_TE_CTRL,
++			WID_TE_DELETE,
+ 		};
+ 		static const WidgetID arrange_nopanel[] = {
+ 			WID_TE_PAUSE,
+@@ -1903,6 +1971,8 @@ class NWidgetScenarioToolbarContainer : public NWidgetToolbarContainer {
+ 			WID_TE_SIGNS,
+ 			WID_TE_MUSIC_SOUND,
+ 			WID_TE_HELP,
++			WID_TE_CTRL,
++			WID_TE_DELETE,
+ 		};
+ 		static const WidgetID arrange_switch[] = {
+ 			WID_TE_DATE_PANEL,
+@@ -1915,6 +1985,8 @@ class NWidgetScenarioToolbarContainer : public NWidgetToolbarContainer {
+ 			WID_TE_WATER,
+ 			WID_TE_TREES,
+ 			WID_TE_SIGNS,
++			WID_TE_CTRL,
++			WID_TE_DELETE,
+ 			WID_TE_SWITCH_BAR,
+ 			/* lower toolbar */
+ 			WID_TE_PAUSE,
+@@ -1927,6 +1999,8 @@ class NWidgetScenarioToolbarContainer : public NWidgetToolbarContainer {
+ 			WID_TE_ZOOM_OUT,
+ 			WID_TE_MUSIC_SOUND,
+ 			WID_TE_HELP,
++			WID_TE_CTRL,
++			WID_TE_DELETE,
+ 			WID_TE_SWITCH_BAR,
+ 		};
+ 
+@@ -2000,6 +2074,8 @@ static ToolbarButtonProc * const _toolbar_button_procs[] = {
+ 	ToolbarNewspaperClick,
+ 	ToolbarHelpClick,
+ 	ToolbarSwitchClick,
++	ToolbarCtrlClick,
++	ToolbarDeleteClick,
+ };
+ 
+ /** Main toolbar. */
+@@ -2128,6 +2204,11 @@ struct MainToolbarWindow : Window {
+ 			this->ToggleWidgetLoweredState(WID_TN_FAST_FORWARD);
+ 			this->SetWidgetDirty(WID_TN_FAST_FORWARD);
+ 		}
++
++		if (this->IsWidgetLowered(WID_TN_CTRL) != _ctrl_pressed) {
++			this->SetWidgetLoweredState(WID_TN_CTRL, _ctrl_pressed);
++			this->SetWidgetDirty(WID_TN_CTRL);
++		}
+ 	}};
+ 
+ 	/**
+@@ -2257,6 +2338,15 @@ static std::unique_ptr<NWidgetBase> MakeMainToolbar()
+ 		hor->Add(std::move(leaf));
+ 	}
+ 
++	/* On-screen Ctrl and close-all buttons, scaled like the rest of the toolbar. */
++	auto add_text_button = [&](WidgetID widget, WidgetType tp, StringID str, StringID tip) {
++		auto leaf = std::make_unique<NWidgetLeaf>(tp, Colours::Grey, widget, WidgetData{.string = str}, tip);
++		leaf->SetToolbarMinimalSize(1);
++		hor->Add(std::move(leaf));
++	};
++	add_text_button(WID_TN_CTRL, WWT_TEXTBTN, STR_TABLET_CTRL, STR_TABLET_CTRL_TOOLTIP);
++	add_text_button(WID_TN_DELETE, WWT_PUSHTXTBTN, STR_TABLET_CLOSE, STR_TABLET_CLOSE_TOOLTIP);
++
+ 	return hor;
+ }
+ 
+@@ -2326,6 +2416,8 @@ static ToolbarButtonProc * const _scen_toolbar_button_procs[] = {
+ 	ToolbarMusicClick,
+ 	ToolbarHelpClick,
+ 	ToolbarSwitchClick,
++	ToolbarCtrlClick,
++	ToolbarDeleteClick,
+ };
+ 
+ /**
+@@ -2505,6 +2597,11 @@ struct ScenarioEditorToolbarWindow : Window {
+ 			this->ToggleWidgetLoweredState(WID_TE_FAST_FORWARD);
+ 			this->SetDirty();
+ 		}
++
++		if (this->IsWidgetLowered(WID_TE_CTRL) != _ctrl_pressed) {
++			this->SetWidgetLoweredState(WID_TE_CTRL, _ctrl_pressed);
++			this->SetWidgetDirty(WID_TE_CTRL);
++		}
+ 	}};
+ 
+ 	/**
+@@ -2597,6 +2694,8 @@ static constexpr std::initializer_list<NWidgetPart> _nested_toolb_scen_inner_wid
+ 	NWidget(WWT_IMGBTN, Colours::Grey, WID_TE_MUSIC_SOUND), SetSpriteTip(SPR_IMG_MUSIC, STR_TOOLBAR_TOOLTIP_SHOW_SOUND_MUSIC_WINDOW),
+ 	NWidget(WWT_IMGBTN, Colours::Grey, WID_TE_HELP), SetSpriteTip(SPR_IMG_QUERY, STR_TOOLBAR_TOOLTIP_LAND_BLOCK_INFORMATION),
+ 	NWidget(WWT_IMGBTN, Colours::Grey, WID_TE_SWITCH_BAR), SetSpriteTip(SPR_IMG_SWITCH_TOOLBAR, STR_TOOLBAR_TOOLTIP_SWITCH_TOOLBAR),
++	NWidget(WWT_TEXTBTN, Colours::Grey, WID_TE_CTRL), SetStringTip(STR_TABLET_CTRL, STR_TABLET_CTRL_TOOLTIP), SetToolbarMinimalSize(1),
++	NWidget(WWT_PUSHTXTBTN, Colours::Grey, WID_TE_DELETE), SetStringTip(STR_TABLET_CLOSE, STR_TABLET_CLOSE_TOOLTIP), SetToolbarMinimalSize(1),
+ };
+ 
+ static std::unique_ptr<NWidgetBase> MakeScenarioToolbar()
+@@ -2620,6 +2719,13 @@ static WindowDesc _toolb_scen_desc(
+ /** Allocate the toolbar. */
+ void AllocateToolbar()
+ {
++	/* Starting a game/editor session should never inherit a locked Ctrl from the previous one. */
++	if (_touch_ctrl_locked) {
++		_touch_ctrl_locked = false;
++		_ctrl_pressed = false;
++		HandleCtrlChanged();
++	}
++
+ 	if (_game_mode == GameMode::Editor) {
+ 		new ScenarioEditorToolbarWindow(_toolb_scen_desc);
+ 	} else {
+diff --git a/src/video/sdl2_v.cpp b/src/video/sdl2_v.cpp
+index d716ae1..65bf918 100644
+--- a/src/video/sdl2_v.cpp
++++ b/src/video/sdl2_v.cpp
+@@ -698,7 +698,7 @@ bool VideoDriver_SDL_Base::PollEvent()
+ 		}
+ 
+ 		case SDL_MOUSEBUTTONDOWN:
+-			if (_rightclick_emulate && SDL_GetModState() & KMOD_CTRL) {
++			if (_rightclick_emulate && ((SDL_GetModState() & KMOD_CTRL) || _touch_ctrl_locked)) {
+ 				ev.button.button = SDL_BUTTON_RIGHT;
+ 			}
+ 
+@@ -899,7 +899,7 @@ void VideoDriver_SDL_Base::InputLoop()
+ 
+ 	bool old_ctrl_pressed = _ctrl_pressed;
+ 
+-	_ctrl_pressed  = !!(mod & KMOD_CTRL);
++	_ctrl_pressed  = !!(mod & KMOD_CTRL) || _touch_ctrl_locked;
+ 	_shift_pressed = !!(mod & KMOD_SHIFT);
+ 
+ 	/* Speedup when pressing tab, except when using ALT+TAB
+diff --git a/src/widgets/toolbar_widget.h b/src/widgets/toolbar_widget.h
+index 3e90ad4..3d5b083 100644
+--- a/src/widgets/toolbar_widget.h
++++ b/src/widgets/toolbar_widget.h
+@@ -45,6 +45,8 @@ enum ToolbarNormalWidgets : WidgetID {
+ 	WID_TN_MESSAGES,      ///< Messages menu.
+ 	WID_TN_HELP,          ///< Help menu.
+ 	WID_TN_SWITCH_BAR,    ///< Only available when toolbar has been split to switch between different subsets.
++	WID_TN_CTRL,          ///< Toggle the on-screen Ctrl modifier.
++	WID_TN_DELETE,        ///< Close all non-vital windows.
+ 	WID_TN_END,           ///< Helper for knowing the amount of widgets.
+ };
+ 
+@@ -73,6 +75,8 @@ enum ToolbarEditorWidgets : WidgetID {
+ 	WID_TE_MUSIC_SOUND,   ///< Music/sound configuration menu.
+ 	WID_TE_HELP,          ///< Help menu.
+ 	WID_TE_SWITCH_BAR,    ///< Only available when toolbar has been split to switch between different subsets.
++	WID_TE_CTRL,          ///< Toggle the on-screen Ctrl modifier.
++	WID_TE_DELETE,        ///< Close all non-vital windows.
+ };
+ 
+ #endif /* WIDGETS_TOOLBAR_WIDGET_H */

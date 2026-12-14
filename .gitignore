@@ -1,0 +1,13 @@
+# 构建产物与第三方源码，均可由 build.sh 重建
+external/
+build/
+
+# 大体积资源由 scripts/fetch_assets.sh 生成
+app/assets/baseset/
+
+# 本地签名
+*.keystore
+
+# 生成的界面语言包与打包产物
+app/assets/lang/
+dist/

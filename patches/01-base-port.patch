@@ -1,0 +1,621 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a6dc5d8..50eddaf 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -243,7 +243,12 @@ include_directories(${CMAKE_SOURCE_DIR}/src/3rdparty/squirrel/include)
+ include(MSVCFilters)
+ 
+ add_library(openttd_lib OBJECT ${GENERATED_SOURCE_FILES})
+-add_executable(openttd WIN32)
++if(ANDROID)
++    # Android 只能加载共享库，因此把主程序编译为 libmain.so
++    add_library(openttd SHARED)
++else()
++    add_executable(openttd WIN32)
++endif()
+ add_executable(openttd_test)
+ set_target_properties(openttd PROPERTIES OUTPUT_NAME "${BINARY_NAME}")
+ # All other files are added via target_sources()
+diff --git a/src/fontcache/freetypefontcache.cpp b/src/fontcache/freetypefontcache.cpp
+index a7902f6..2072388 100644
+--- a/src/fontcache/freetypefontcache.cpp
++++ b/src/fontcache/freetypefontcache.cpp
+@@ -251,7 +251,7 @@ public:
+ 			}
+ 		}
+ 
+-#ifdef WITH_FONTCONFIG
++#if defined(WITH_FONTCONFIG) || defined(__ANDROID__)
+ 		/* If allowed to search, try loading based on font face name (OS-wide fonts). */
+ 		if (error != FT_Err_Ok && search) error = GetFontByFaceName(font_name, &face);
+ #endif /* WITH_FONTCONFIG */
+@@ -266,7 +266,7 @@ public:
+ 
+ 	bool FindFallbackFont(const std::string &language_isocode, class MissingGlyphSearcher *callback) const override
+ 	{
+-#ifdef WITH_FONTCONFIG
++#if defined(WITH_FONTCONFIG) || defined(__ANDROID__)
+ 		if (FontConfigFindFallbackFont(language_isocode, callback)) return true;
+ #endif /* WITH_FONTCONFIG */
+ 
+diff --git a/src/openttd.cpp b/src/openttd.cpp
+index f392064..d1dfa64 100644
+--- a/src/openttd.cpp
++++ b/src/openttd.cpp
+@@ -88,6 +88,13 @@
+ 
+ #include "safeguards.h"
+ 
++#ifdef __ANDROID__
++extern void AndroidLogPhase(const char *msg);
++#define ANDROID_PHASE(msg) AndroidLogPhase(msg)
++#else
++#define ANDROID_PHASE(msg)
++#endif
++
+ void CallLandscapeTick();
+ void DoPaletteAnimations();
+ void MusicLoop();
+@@ -485,6 +492,7 @@ static std::vector<OptionData> CreateOptions()
+  */
+ int openttd_main(std::span<std::string_view> arguments)
+ {
++	ANDROID_PHASE("openttd_main enter");
+ 	_game_session_stats.start_time = std::chrono::steady_clock::now();
+ 	_game_session_stats.savegame_size = std::nullopt;
+ 
+@@ -655,6 +663,7 @@ int openttd_main(std::span<std::string_view> arguments)
+ 
+ 	DeterminePaths(arguments[0], only_local_path);
+ 	TarScanner::DoScan(TarScanner::Mode::Baseset);
++	ANDROID_PHASE("after DeterminePaths/TarScanner");
+ 
+ 	if (dedicated) Debug(Facility::Net, Severity::Notice, "Starting dedicated server, version {}", _openttd_revision);
+ 	if (_dedicated_forks && !dedicated) _dedicated_forks = false;
+@@ -665,6 +674,7 @@ int openttd_main(std::span<std::string_view> arguments)
+ #endif
+ 
+ 	LoadFromConfig(true);
++	ANDROID_PHASE("after LoadFromConfig");
+ 
+ 	if (resolution.width != 0) _cur_resolution = resolution;
+ 
+@@ -683,12 +693,15 @@ int openttd_main(std::span<std::string_view> arguments)
+ 
+ 	/* enumerate language files */
+ 	InitializeLanguagePacks();
++	ANDROID_PHASE("after InitializeLanguagePacks");
+ 
+ 	/* Initialize the font cache */
+ 	FontCache::LoadFontCaches(FONTSIZES_REQUIRED);
++	ANDROID_PHASE("after LoadFontCaches");
+ 
+ 	/* This must be done early, since functions use the SetWindowDirty* calls */
+ 	InitWindowSystem();
++	ANDROID_PHASE("after InitWindowSystem");
+ 
+ 	BaseGraphics::FindSets();
+ 	bool valid_graphics_set;
+@@ -717,8 +730,10 @@ int openttd_main(std::span<std::string_view> arguments)
+ 		ScheduleErrorMessage(msg);
+ 	}
+ 
++	ANDROID_PHASE("after BaseGraphics::FindSets");
+ 	/* Initialize game palette */
+ 	GfxInitPalettes();
++	ANDROID_PHASE("after GfxInitPalettes");
+ 
+ 	Debug(Facility::Misc, Severity::Error, "Loading blitter...");
+ 	if (blitter.empty() && !_ini_blitter.empty()) blitter = _ini_blitter;
+@@ -740,7 +755,9 @@ int openttd_main(std::span<std::string_view> arguments)
+ 	}
+ 
+ 	if (videodriver.empty() && !_ini_videodriver.empty()) videodriver = _ini_videodriver;
++	ANDROID_PHASE("before video driver select");
+ 	DriverFactoryBase::SelectDriver(videodriver, Driver::Type::Video);
++	ANDROID_PHASE("after video driver select");
+ 
+ 	InitializeSpriteSorter();
+ 
+@@ -759,6 +776,7 @@ int openttd_main(std::span<std::string_view> arguments)
+ 	}
+ 
+ 	VideoDriver::GetInstance()->ClaimMousePointer();
++	ANDROID_PHASE("after ClaimMousePointer");
+ 
+ 	BaseSounds::FindSets();
+ 	if (sounds_set.empty() && !BaseSounds::ini_set.empty()) sounds_set = BaseSounds::ini_set;
+@@ -783,18 +801,25 @@ int openttd_main(std::span<std::string_view> arguments)
+ 	}
+ 
+ 	if (sounddriver.empty() && !_ini_sounddriver.empty()) sounddriver = _ini_sounddriver;
++	ANDROID_PHASE("before sound driver select");
+ 	DriverFactoryBase::SelectDriver(sounddriver, Driver::Type::Sound);
++	ANDROID_PHASE("after sound driver select");
+ 
+ 	if (musicdriver.empty() && !_ini_musicdriver.empty()) musicdriver = _ini_musicdriver;
+ 	DriverFactoryBase::SelectDriver(musicdriver, Driver::Type::Music);
++	ANDROID_PHASE("after music driver select");
+ 
+ 	GenerateWorld(GWM_EMPTY, 64, 64); // Make the viewport initialization happy
++	ANDROID_PHASE("after GenerateWorld");
+ 	LoadIntroGame(false);
++	ANDROID_PHASE("after LoadIntroGame");
+ 
+ 	/* ScanNewGRFFiles now has control over the scanner. */
+ 	RequestNewGRFScan(scanner.release());
+ 
++	ANDROID_PHASE("entering MainLoop");
+ 	VideoDriver::GetInstance()->MainLoop();
++	ANDROID_PHASE("left MainLoop");
+ 
+ 	PostMainLoop();
+ 	return 0;
+diff --git a/src/os/unix/CMakeLists.txt b/src/os/unix/CMakeLists.txt
+index d5cdcfd..e558e09 100644
+--- a/src/os/unix/CMakeLists.txt
++++ b/src/os/unix/CMakeLists.txt
+@@ -16,6 +16,12 @@ add_files(
+     CONDITION Fontconfig_FOUND
+ )
+ 
++if(ANDROID)
++    target_sources(openttd PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/font_android.cpp)
++    # 日志重定向到 logcat 需要 liblog（主 CMakeLists 用 plain 签名，这里保持一致）
++    target_link_libraries(openttd log)
++endif()
++
+ if(UNIX AND NOT APPLE)
+     target_sources(openttd PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/unix_main.cpp)
+ endif()
+diff --git a/src/os/unix/font_android.cpp b/src/os/unix/font_android.cpp
+new file mode 100644
+index 0000000..aac38dc
+--- /dev/null
++++ b/src/os/unix/font_android.cpp
+@@ -0,0 +1,145 @@
++/*
++ * This file is part of OpenTTD.
++ * OpenTTD is free software; you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, version 2.
++ *
++ * Android 字体查找：Android 上没有 fontconfig，直接扫描系统字体文件。
++ */
++
++/** @file font_android.cpp Font handling for Android (no fontconfig). */
++
++#include "../../stdafx.h"
++
++#include "../../debug.h"
++#include "../../fileio_func.h"
++#include "../../fontcache.h"
++#include "../../strings_func.h"
++#include "font_unix.h"
++
++#include <ft2build.h>
++#include FT_FREETYPE_H
++
++#include "../../safeguards.h"
++
++extern FT_Library _ft_library;
++
++/** 系统里常见的、覆盖 CJK 的字体，按优先级排列。 */
++static const char *const _android_font_candidates[] = {
++	"/system/fonts/NotoSansCJK-Regular.ttc",
++	"/system/fonts/NotoSansCJKsc-Regular.otf",
++	"/system/fonts/NotoSansSC-Regular.otf",
++	"/system/fonts/NotoSerifCJK-Regular.ttc",
++	"/system/fonts/DroidSansFallback.ttf",
++	"/system/fonts/DroidSansFallbackFull.ttf",
++	"/system/fonts/Roboto-Regular.ttf",
++	"/system/fonts/DroidSans.ttf",
++};
++
++/** 一个 .ttc 里可能包含多个 face（JP/KR/SC/TC），挑一个能覆盖所需字符的。 */
++static bool PickFaceIndex(const char *path, const std::set<char32_t> &glyphs, int *found_index)
++{
++	for (int index = 0; index < 16; index++) {
++		FT_Face face = nullptr;
++		if (FT_New_Face(_ft_library, path, index, &face) != FT_Err_Ok) break;
++
++		size_t matches = 0;
++		for (const char32_t &c : glyphs) {
++			if (FT_Get_Char_Index(face, c) != 0) matches++;
++		}
++		FT_Done_Face(face);
++
++		if (matches == glyphs.size()) {
++			*found_index = index;
++			return true;
++		}
++	}
++	return false;
++}
++
++/**
++ * 按字体名加载一个字体。Android 上没有 fontconfig 的家族名匹配，
++ * 这里退化为按优先级扫描系统字体。
++ */
++FT_Error GetFontByFaceName(std::string_view font_name, FT_Face *face)
++{
++	if (_ft_library == nullptr) return FT_Err_Cannot_Open_Resource;
++
++	/*
++	 * 先用随 APK 分发的内置字体（baseset 里的 OpenTTD-*.ttf）。
++	 * 好处是排版和桌面版完全一致，也不受设备上 SystemUI 字体版本的影响；
++	 * 中文等内置字体没有的字形由 FontConfigFindFallbackFont() 从系统字体补。
++	 */
++	static const char *const bundled_fonts[] = {
++		"OpenTTD-Sans.ttf",
++		"OpenTTD-Small.ttf",
++		"OpenTTD-Serif.ttf",
++		"OpenTTD-Mono.ttf",
++	};
++
++	for (const char *name : bundled_fonts) {
++		const std::string path = FioFindFullPath(Subdirectory::Base, name);
++		if (!path.empty() && FT_New_Face(_ft_library, path.c_str(), 0, face) == FT_Err_Ok) {
++			return FT_Err_Ok;
++		}
++	}
++
++	/* 内置字体不可用时，退回系统字体；.ttc 里挑覆盖中文的那个 face。 */
++	static const std::set<char32_t> cjk_probe = {U'中', U'文'};
++
++	for (const char *path : _android_font_candidates) {
++		int index = 0;
++		if (!PickFaceIndex(path, cjk_probe, &index)) {
++			/* 没有中文字形也没关系，作为普通字体加载 index 0。 */
++			index = 0;
++		}
++		if (FT_New_Face(_ft_library, path, index, face) == FT_Err_Ok) return FT_Err_Ok;
++	}
++
++	return FT_Err_Cannot_Open_Resource;
++}
++
++/**
++ * 为缺失字形寻找回退字体：选覆盖率最高的系统字体。
++ */
++bool FontConfigFindFallbackFont(const std::string &language_isocode, MissingGlyphSearcher *callback)
++{
++	if (_ft_library == nullptr) return false;
++	if (callback->required_glyphs.empty()) return false;
++
++	const char *best_font = nullptr;
++	int best_index = 0;
++	size_t best_matches = 0;
++	const size_t total = callback->required_glyphs.size();
++	bool found_all = false;
++
++	for (const char *path : _android_font_candidates) {
++		if (found_all) break;
++		for (int index = 0; index < 16; index++) {
++			FT_Face face = nullptr;
++			if (FT_New_Face(_ft_library, path, index, &face) != FT_Err_Ok) break;
++
++			size_t matches = 0;
++			for (const char32_t &c : callback->required_glyphs) {
++				if (FT_Get_Char_Index(face, c) != 0) matches++;
++			}
++			FT_Done_Face(face);
++
++			if (matches > best_matches) {
++				best_matches = matches;
++				best_font = path;
++				best_index = index;
++			}
++			if (matches == total) {
++				found_all = true;
++				break;
++			}
++		}
++	}
++
++	if (best_font == nullptr) return false;
++
++	Debug(Facility::Fontcache, Severity::Info, "Android fallback font: {} (index {}, {}/{} glyphs)",
++			best_font, best_index, best_matches, callback->required_glyphs.size());
++
++	FontCache::AddFallback(callback->missing_fontsizes, best_font, best_index);
++	return true;
++}
+diff --git a/src/os/unix/font_unix.h b/src/os/unix/font_unix.h
+index 1dac791..8e5582f 100644
+--- a/src/os/unix/font_unix.h
++++ b/src/os/unix/font_unix.h
+@@ -10,7 +10,7 @@
+ #ifndef FONT_UNIX_H
+ #define FONT_UNIX_H
+ 
+-#ifdef WITH_FONTCONFIG
++#if defined(WITH_FONTCONFIG) || defined(__ANDROID__)
+ 
+ #include "../../fontcache.h"
+ 
+diff --git a/src/os/unix/unix_main.cpp b/src/os/unix/unix_main.cpp
+index 93b57fa..bc79fe9 100644
+--- a/src/os/unix/unix_main.cpp
++++ b/src/os/unix/unix_main.cpp
+@@ -12,26 +12,282 @@
+ #include "../../crashlog.h"
+ #include "../../core/random_func.hpp"
+ #include "../../string_func.h"
++#include "../../debug.h"
+ 
+ #include <time.h>
+ #include <signal.h>
++#include <unistd.h>
++
++#ifdef __ANDROID__
++#	include <SDL_main.h>
++#	include <SDL_system.h>
++#	include <android/log.h>
++#	include <fcntl.h>
++#	include <sys/syscall.h>
++#	include <ucontext.h>
++#	include <cstdlib>
++#	include <cstring>
++#	include <exception>
++#	include <string>
++#endif
+ 
+ #include "../../safeguards.h"
+ 
++#ifdef __ANDROID__
++/** 启动日志文件，放在主目录里（外部私有目录，用户可直接查看）。 */
++static int _android_log_file = -1;
++/** 内部私有目录里再镜像一份（ext4，崩溃时写入更可靠）。 */
++static int _android_log_internal = -1;
++/** 备用信号栈，防止栈溢出时信号处理器没栈可用。 */
++static char _android_altstack[65536];
++
++/**
++ * 同时写日志文件和 logcat，不经过 stdio。
++ * 文件以 O_APPEND 打开，多线程写入也保持完整。
++ */
++static void ALogRaw(const char *msg, size_t len)
++{
++	if (_android_log_internal >= 0) {
++		if (write(_android_log_internal, msg, len) < 0) { /* 磁盘满等情况忽略 */ }
++	}
++	if (_android_log_file >= 0) {
++		if (write(_android_log_file, msg, len) < 0) { /* 磁盘满等情况忽略 */ }
++	}
++	/* logcat 每条有长度限制，这里只发前 512 字节，够定位问题。 */
++	char buf[513];
++	const size_t n = len < sizeof(buf) - 1 ? len : sizeof(buf) - 1;
++	for (size_t i = 0; i < n; i++) buf[i] = msg[i];
++	buf[n] = '\0';
++	__android_log_write(ANDROID_LOG_INFO, "OpenTTD", buf);
++}
++
++static void ALog(const std::string &msg)
++{
++	ALogRaw(msg.data(), msg.size());
++}
++
++/** 启动阶段标记，供 openttd.cpp 调用。 */
++void AndroidLogPhase(const char *msg)
++{
++	if (_android_log_file < 0) {
++		__android_log_write(ANDROID_LOG_INFO, "OpenTTD", msg);
++		return;
++	}
++	char line[256];
++	const auto it = fmt::format_to(line, "[phase] {}\n", msg);
++	ALogRaw(line, static_cast<size_t>(it - line));
++}
++
++/**
++ * 读 Java 侧写下的主目录路径。
++ * Java 在 onCreate 里把 getExternalFilesDir(null)（或回退的 getFilesDir()）
++ * 写进私有目录的 .home_dir，native 这边不用碰 JNI，零风险。
++ */
++static std::string ReadJavaHomeDir(const char *internal_dir)
++{
++	if (internal_dir == nullptr || internal_dir[0] == '\0') return {};
++	const std::string path = std::string(internal_dir) + "/.home_dir";
++	FILE *f = fopen(path.c_str(), "r");
++	if (f == nullptr) return {};
++	char buf[512];
++	const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
++	fclose(f);
++	buf[n] = '\0';
++	size_t len = n;
++	while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r' || buf[len - 1] == ' ')) buf[--len] = '\0';
++	return std::string(buf);
++}
++
++/**
++ * NDK 应用默认把 stdout/stderr 丢进 /dev/null。
++ * 直接把日志文件 dup 到 stdout/stderr 并设为无缓冲：
++ * 这样即使 OpenTTD 通过 UserError -> _Exit(1) 立刻结束进程，
++ * 错误信息也已经同步写进文件，不会像管道线程那样丢内容。
++ */
++static void SetupLogging(const std::string &home, const char *internal_dir)
++{
++	if (internal_dir != nullptr && internal_dir[0] != '\0') {
++		const std::string path = std::string(internal_dir) + "/openttd-log.txt";
++		_android_log_internal = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0666);
++	}
++	if (!home.empty()) {
++		const std::string path = home + "/openttd-log.txt";
++		_android_log_file = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0666);
++	}
++
++	if (_android_log_file >= 0) {
++		dup2(_android_log_file, STDOUT_FILENO);
++		dup2(_android_log_file, STDERR_FILENO);
++	}
++	setvbuf(stdout, nullptr, _IONBF, 0);
++	setvbuf(stderr, nullptr, _IONBF, 0);
++}
++
++/** 崩溃时把信号、地址、PC 和各 .so 的加载基址写进日志。 */
++static void AndroidCrashHandler(int sig, siginfo_t *info, void *uctx)
++{
++	char line[256];
++	void *pc = nullptr;
++#if defined(__aarch64__)
++	ucontext_t *uc = reinterpret_cast<ucontext_t *>(uctx);
++	if (uc != nullptr) pc = reinterpret_cast<void *>(static_cast<uintptr_t>(uc->uc_mcontext.pc));
++#endif
++	const int tid = static_cast<int>(syscall(SYS_gettid));
++	const auto it = fmt::format_to(line, "CRASH signal={} addr={:p} pc={:p} tid={}\n",
++			sig, info != nullptr ? info->si_addr : nullptr, pc, tid);
++	ALogRaw(line, static_cast<size_t>(it - line));
++
++	/* 记录模块加载基址：pc - 基址 就是 so 内偏移，可以离线符号化。
++	 * 信号处理器里不能分配内存，这里用固定的行缓冲逐行解析 /proc/self/maps。 */
++	int maps_fd = open("/proc/self/maps", O_RDONLY);
++	if (maps_fd >= 0) {
++		char buf[512];
++		char row[512];
++		size_t row_len = 0;
++		ssize_t len;
++		while ((len = read(maps_fd, buf, sizeof(buf))) > 0) {
++			for (ssize_t i = 0; i < len; i++) {
++				const char c = buf[i];
++				if (c == '\n') {
++					row[row_len] = '\0';
++					if (strstr(row, "libmain.so") != nullptr || strstr(row, "libSDL2.so") != nullptr || strstr(row, "libc++_shared.so") != nullptr) {
++						ALogRaw(row, row_len);
++						ALogRaw("\n", 1);
++					}
++					row_len = 0;
++				} else if (row_len < sizeof(row) - 1) {
++					row[row_len++] = c;
++				}
++			}
++		}
++		close(maps_fd);
++	}
++
++	signal(sig, SIG_DFL);
++	sigset_t s;
++	sigemptyset(&s);
++	sigaddset(&s, sig);
++	sigprocmask(SIG_UNBLOCK, &s, nullptr);
++	raise(sig);
++}
++
++/** 未捕获的 C++ 异常（如 std::bad_alloc）会走这里，记一笔再 abort。 */
++static void AndroidTerminateHandler()
++{
++	const char msg[] = "TERMINATE: uncaught C++ exception\n";
++	ALogRaw(msg, sizeof(msg) - 1);
++	abort();
++}
++
++/** 覆盖 OpenTTD 自带的 CrashLog handler（它的堆栈依赖 glibc 的 execinfo，Android 没有）。 */
++static void InstallAndroidCrashHandler()
++{
++	stack_t ss{};
++	ss.ss_sp = _android_altstack;
++	ss.ss_size = sizeof(_android_altstack);
++	ss.ss_flags = 0;
++	sigaltstack(&ss, nullptr);
++
++	struct sigaction sa{};
++	sa.sa_sigaction = AndroidCrashHandler;
++	sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
++	sigemptyset(&sa.sa_mask);
++	sigaction(SIGSEGV, &sa, nullptr);
++	sigaction(SIGABRT, &sa, nullptr);
++	sigaction(SIGBUS, &sa, nullptr);
++	sigaction(SIGILL, &sa, nullptr);
++	sigaction(SIGTRAP, &sa, nullptr);
++	sigaction(SIGFPE, &sa, nullptr);
++
++	std::set_terminate(AndroidTerminateHandler);
++}
++#endif
++
+ int CDECL main(int argc, char *argv[])
+ {
++#ifdef __ANDROID__
++	/*
++	 * 主目录 = Java 传过来的 getExternalFilesDir(null)，
++	 * 也就是 Android/data/org.openttd/files/（和 pelya 版一致，用户能直接看到）。
++	 * 拿不到外部目录时退回内部私有目录。
++	 */
++	const char *internal_dir = SDL_AndroidGetInternalStoragePath();
++	std::string android_home = ReadJavaHomeDir(internal_dir);
++	if (android_home.empty() && internal_dir != nullptr) android_home = internal_dir;
++
++	SetupLogging(android_home, internal_dir);
++	ALog("--- OpenTTD Android start (argc=" + fmt::format("{}", argc) + ") ---\n");
++
++	/* 尽可能早地装上崩溃处理器，后面的任何阶段出问题都能留下记录。 */
++	InstallAndroidCrashHandler();
++
++	if (!android_home.empty()) {
++		setenv("HOME", android_home.c_str(), 1);
++		/* 避免 getcwd() 返回 "/" 导致启动时扫描整个根目录。 */
++		if (chdir(android_home.c_str()) != 0) {
++			ALog("chdir(" + android_home + ") failed\n");
++		}
++		ALog("HOME=" + android_home + "\n");
++
++		/* 启动前先自检资源目录，路径不对时日志里能一眼看出来。 */
++		const std::string baseset_dir = android_home + "/.local/share/openttd/baseset";
++		ALog("baseset " + baseset_dir + ": " + (access(baseset_dir.c_str(), F_OK) == 0 ? "present" : "MISSING") + "\n");
++		/* 逐个检查关键资源，避免目录存在但文件没解压出来的情况。 */
++		for (const char *rel : { "openttd.grf", "OpenTTD-Sans.ttf", "opengfx-7.1/opengfx.obg" }) {
++			const std::string file = baseset_dir + "/" + rel;
++			ALog("  " + std::string(rel) + ": " + (access(file.c_str(), F_OK) == 0 ? "ok" : "MISSING") + "\n");
++		}
++		const std::string lang_file = android_home + "/.local/share/openttd/lang/english.lng";
++		ALog("  lang/english.lng: " + std::string(access(lang_file.c_str(), F_OK) == 0 ? "ok" : "MISSING") + "\n");
++	} else {
++		ALog("storage path unavailable\n");
++	}
++
++	if (argc > 0 && argv != nullptr && argv[0] != nullptr) {
++		ALog("argv[0]=" + std::string(argv[0]) + "\n");
++	} else {
++		ALog("argv[0]=<null>\n");
++	}
++#endif
++
+ 	/* Make sure our arguments contain only valid UTF-8 characters. */
+ 	std::vector<std::string_view> params;
+ 	for (int i = 0; i < argc; ++i) {
++		if (argv == nullptr || argv[i] == nullptr) continue;
+ 		StrMakeValidInPlace(argv[i]);
+ 		params.emplace_back(argv[i]);
+ 	}
+ 
++#ifdef __ANDROID__
++	/*
++	 * openttd_main 用 arguments[0] 推断二进制目录、用 arguments.subspan(1) 解析参数，
++	 * 参数为空会越界访问，所以补一个占位程序名。
++	 */
++	if (params.empty()) params.emplace_back("openttd");
++	AndroidLogPhase("calling openttd_main");
++#endif
++
++#ifndef __ANDROID__
+ 	CrashLog::InitialiseCrashLog();
++#else
++	/* Android 上已用 InstallAndroidCrashHandler() 替换了 CrashLog 自带的信号处理器。 */
++#endif
+ 
+ 	SetRandomSeed(time(nullptr));
+ 
+ 	signal(SIGPIPE, SIG_IGN);
+ 
++#ifdef __ANDROID__
++	const int rc = openttd_main(params);
++	AndroidLogPhase("openttd_main returned");
++	ALog("openttd_main returned " + fmt::format("{}", rc) + "\n");
++	/*
++	 * Android 上进程不会随 SDL_main 返回而结束：SDLActivity 仍停在前台，
++	 * 再次进入会复用这个已经停掉主循环的进程，表现为黑屏。
++	 * 游戏已经走完自己的退出流程，这里直接结束整个进程。
++	 */
++	_exit(rc);
++#else
+ 	return openttd_main(params);
++#endif
+ }
