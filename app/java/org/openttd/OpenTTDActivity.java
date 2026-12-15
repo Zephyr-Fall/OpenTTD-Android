@@ -54,11 +54,13 @@ public class OpenTTDActivity extends SDLActivity {
         File dataDir = new File(home, ".local/share/openttd");
         File baseset = new File(dataDir, "baseset");
         File lang = new File(dataDir, "lang");
+        File soundfont = new File(dataDir, "soundfont");
         Log.i(TAG, "home=" + home.getAbsolutePath() + " data=" + dataDir.getAbsolutePath());
 
         /* OpenTTD 16.0 的界面文本不再编进二进制，启动时必须找到 lang/*.lng。 */
-        ensureAssetDir("baseset", baseset, "openttd.grf", "2");
+        ensureAssetDir("baseset", baseset, "openttd.grf", "3");
         ensureAssetDir("lang", lang, "english.lng", "3");
+        ensureAssetDir("soundfont", soundfont, "TimGM6mb.sf2", "1");
 
         if (!new File(baseset, "opengfx-7.1/opengfx.obg").exists()) {
             Log.e(TAG, "opengfx.obg missing after extraction, dir=" + baseset.getAbsolutePath());

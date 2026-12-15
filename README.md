@@ -14,8 +14,9 @@ What this port adds on top of upstream OpenTTD:
 - Touch controls: single-finger tap/drag maps to left click/drag; two-finger drag pans the main viewport; two-finger pinch zooms around the gesture centre.
 - A build confirmation dialog: after releasing a placement drag, a translucent overlay offers Confirm/Cancel and shows the estimated cost, while the frozen build preview stays on screen.
 - Native on-screen `Ctrl` (tap to lock, tap again to unlock) and `X` (close all non-pinned windows and release Ctrl) toolbar buttons that scale with the UI.
+- A built-in software MIDI synthesizer (TinySoundFont with the TimGM6mb SoundFont) so OpenMSX music downloaded in-game plays without an external MIDI player.
 
-All changes are kept as four ordered patches in [`patches/`](patches/) against the upstream source tree, so they can be rebased onto newer OpenTTD releases. Only platform adaptation and touch interaction are changed; gameplay logic is untouched.
+All changes are kept as five ordered patches in [`patches/`](patches/) against the upstream source tree, so they can be rebased onto newer OpenTTD releases. Only platform adaptation and touch interaction are changed; gameplay logic is untouched.
 
 - **Download**: get the APK from the [Releases](https://github.com/Zephyr-Fall/OpenTTD-Android/releases) page, or build it yourself with `bash build.sh` (output: `dist/OpenTTD-16.0-arm64-v8a.apk`).
 - **Build and porting notes** (in Chinese): [ANDROID.md](ANDROID.md) — toolchain, scripts, patch breakdown, pitfalls, known limitations and an on-device test checklist.

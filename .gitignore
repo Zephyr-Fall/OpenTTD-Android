@@ -4,6 +4,7 @@ build/
 
 # 大体积资源由 scripts/fetch_assets.sh 生成
 app/assets/baseset/
+app/assets/soundfont/
 
 # 本地签名
 *.keystore

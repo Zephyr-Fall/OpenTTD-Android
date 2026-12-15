@@ -44,7 +44,7 @@
 
 ## 3. 这个工程做了什么
 
-只做平台适配与触屏交互，不改 OpenTTD 原有游戏逻辑。补丁按功能拆成四个独立文件，
+只做平台适配与触屏交互，不改 OpenTTD 原有游戏逻辑。补丁按功能拆成五个独立文件，
 按文件名顺序依次应用到 OpenTTD `16.0-RC3` 源码：
 
 | 补丁 | 内容 |
@@ -53,6 +53,7 @@
 | `patches/02-android-touch.patch` | `sdl2_v.cpp` 触摸层：单指点按 = 左键点击、单指拖动 = 左键拖动、双指拖动 = 平移主视口、双指捏合 = 按比例缩放主视口 |
 | `patches/03-build-confirmation.patch` | 建造确认框（`build_confirmation_gui.cpp` / `build_confirmation_func.h`）：松手后弹出确定/取消与预计费用，冻结 `TileHighlightData` 保留建造预览；接入铁路/公路/水运/机场/桥梁/拆除/地形等工具，单点工具使用 `VPM_SINGLE_TILE` |
 | `patches/04-toolbar-buttons.patch` | 主工具栏与场景编辑器工具栏新增原生文字按钮：`Ctrl`（点击锁定、再次点击解锁，状态随按钮凹陷高亮同步）与 `X`（关闭所有未固定窗口并释放 Ctrl 锁定）；新增 `STR_TABLET_*` 字符串，语言包由构建时重新生成 |
+| `patches/05-android-music.patch` | Android 内置 MIDI 音乐驱动（`android_m.cpp`，基于 MIT 许可的 TinySoundFont 单头文件库），把 OpenMSX 的 MIDI 渲染为 PCM 后接入 OpenTTD 混音器，自带 TimGM6mb SoundFont（GPL v2） |
 
 单独拆分的目的是降低后续跟进 OpenTTD 新版本时的迁移成本：升级时可以按模块逐个重放补丁，
 某个模块发生冲突不会影响其余功能（例如 17.0 切 SDL3 时只需要迁移 02/03 中的 SDL 触摸层）。
@@ -157,8 +158,13 @@ OpenTTD 用 `std::filesystem`/`fopen` 读文件，不走 SDL 的 asset 接口，
 音乐集方面，源码树里的 `media/baseset/no_music.obm` / `no_sound.obs` 是带 `@description_...@`
 占位符的模板，必须用构建目录 `$BUILD/openttd/baseset/` 下由 `settingsgen` 替换过的版本；
 否则元数据缺少 `description`，会被判为无效，启动时报 `Failed to find a music set`。
-APK 内置 OpenSFX（音效）+ NoMusic（空音乐集），音乐包 OpenMSX 未内置（约 40 MB），
-可在游戏的「内容下载」里在线获取，或后续手动放进 `baseset/`。
+APK 内置 OpenSFX（音效）+ NoMusic（空音乐集），音乐包 OpenMSX 未内置，
+可在游戏的「内容下载」里在线获取（下载后由 `patches/05-android-music.patch` 的软件 MIDI 合成器播放，
+不依赖系统的 timidity/fluidsynth）。APK 同时打包了 TimGM6mb SoundFont，首次启动解压到
+`.../soundfont/TimGM6mb.sf2`。
+
+另外不要漏掉 `opntitle.dat`：它缺失时主菜单会打印 `读取游戏失败……（文件无法读取）` 并退化为空世界。
+`fetch_assets.sh` 会从构建目录的 `baseset/` 一并复制。
 OpenGFX / OpenSFX 是 GPL 资源，可以直接打包；音乐包 OpenMSX 有 40 MB，本工程没有内置，
 首次进游戏时可以在「内容下载」里在线获取。
 
@@ -184,7 +190,7 @@ OpenGFX / OpenSFX 是 GPL 资源，可以直接打包；音乐包 OpenMSX 有 40
 - [ ] 多 ABI：只出了 arm64-v8a，armeabi-v7a 需要重编依赖
 - [ ] 正式签名 + 上架合规：OpenTTD 是 GPLv2，分发 APK 必须同时提供完整对应源码
 - [ ] 存档位置：现在在应用私有目录，卸载即丢；可以加 SAF 导出/导入
-- [ ] 音乐：打包 OpenMSX 或用 OPL 模拟
+- [x] 音乐：内置 TinySoundFont + TimGM6mb SoundFont，可播放游戏内下载的 OpenMSX MIDI 音乐
 
 ## 7. 目录
 
@@ -192,7 +198,7 @@ OpenGFX / OpenSFX 是 GPL 资源，可以直接打包；音乐包 OpenMSX 有 40
 openttd-android/
 ├── build.sh                     # 一键构建
 ├── scripts/                     # 分步脚本
-├── patches/                     # 四个顺序补丁：基础移植 / 触摸 / 建造确认 / 工具栏按钮
+├── patches/                     # 五个顺序补丁：基础移植 / 触摸 / 建造确认 / 工具栏按钮 / MIDI 音乐
 ├── app/                         # Android 壳：Manifest / Java / res / assets
 ├── external/                    # 源码、NDK、SDK、编译产物（可删，脚本会重建）
 └── dist/OpenTTD-16.0-arm64-v8a.apk
