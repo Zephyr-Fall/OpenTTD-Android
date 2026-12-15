@@ -44,6 +44,8 @@ fetch "https://github.com/freetype/freetype/archive/refs/tags/VER-2-13-3.tar.gz"
 unpack freetype-2.13.3.tar.gz freetype
 fetch "https://github.com/harfbuzz/harfbuzz/archive/refs/tags/10.1.0.tar.gz" harfbuzz-10.1.0.tar.gz
 unpack harfbuzz-10.1.0.tar.gz harfbuzz
+fetch "https://github.com/tukaani-project/xz/releases/download/v5.8.1/xz-5.8.1.tar.gz" xz-5.8.1.tar.gz
+unpack xz-5.8.1.tar.gz xz
 
 ######################## OpenTTD ########################
 if [ ! -d "$SRC/openttd" ]; then

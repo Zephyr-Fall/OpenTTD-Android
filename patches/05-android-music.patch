@@ -2127,10 +2127,10 @@ index cf60e78..b295c10 100644
          extmidi.h
 diff --git a/src/music/android_m.cpp b/src/music/android_m.cpp
 new file mode 100644
-index 0000000..01c3bb8
+index 0000000..894be06
 --- /dev/null
 +++ b/src/music/android_m.cpp
-@@ -0,0 +1,324 @@
+@@ -0,0 +1,327 @@
 +/*
 + * This file is part of OpenTTD.
 + * OpenTTD is free software; you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, version 2.
@@ -2172,6 +2172,9 @@ index 0000000..01c3bb8
 +
 +/** Default SoundFont shipped with the APK (extracted into <userdir>/soundfont/). */
 +static constexpr const char *DEFAULT_SOUNDFONT = "soundfont/TimGM6mb.sf2";
++
++/** Factory for the Android MIDI driver. */
++static FMusicDriver_Android iFMusicDriver_Android;
 +
 +/** State shared with the SDL audio thread. */
 +static struct AndroidMusicState {

@@ -74,10 +74,10 @@ bash build.sh
 脚本会自动完成：
 
 1. 下载 NDK r28c、Android SDK（platform 35 / build-tools 35）
-2. 下载 SDL2 2.32.10、zlib、libpng、freetype、harfbuzz，交叉编译成 arm64 静态库
+2. 下载 SDL2 2.32.10、zlib、libpng、freetype、harfbuzz、xz (liblzma)，交叉编译成 arm64 静态库
 3. 用本机编译器编译 `settingsgen` / `strgen`（供交叉编译时调用）
 4. clone OpenTTD `16.0-RC3`，打补丁，编译出 `libmain.so`
-5. 下载 OpenGFX 7.1 / OpenSFX 1.0.3，和自带字体一起放进 `assets`
+5. 下载 OpenGFX 7.1 / OpenSFX 1.0.3 / TimGM6mb SoundFont，和自带字体、`opntitle.dat` 一起放进 `assets`
 6. 用 `aapt2 + javac + d8 + apksigner` 手工打包（**不依赖 Gradle**）
 
 单独跑某一步：
@@ -165,6 +165,11 @@ APK 内置 OpenSFX（音效）+ NoMusic（空音乐集），音乐包 OpenMSX �
 
 另外不要漏掉 `opntitle.dat`：它缺失时主菜单会打印 `读取游戏失败……（文件无法读取）` 并退化为空世界。
 `fetch_assets.sh` 会从构建目录的 `baseset/` 一并复制。
+
+`opntitle.dat`（以及部分压缩存档）使用 LZMA 压缩。没有编 liblzma 时 CMake 只会给一条
+`LIBLZMA not found … strongly discouraged` 警告，构建也能通过，但运行时会报
+`读取游戏失败…… 内部错误：Loader for 'lzma' is not available`。因此依赖里包含 xz 5.8.1，
+并由 `build_openttd.sh` 自动链入 `liblzma.a`。
 OpenGFX / OpenSFX 是 GPL 资源，可以直接打包；音乐包 OpenMSX 有 40 MB，本工程没有内置，
 首次进游戏时可以在「内容下载」里在线获取。
 
