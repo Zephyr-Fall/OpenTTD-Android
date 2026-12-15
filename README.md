@@ -15,7 +15,7 @@ What this port adds on top of upstream OpenTTD:
 - A build confirmation dialog: after releasing a placement drag, a translucent overlay offers Confirm/Cancel and shows the estimated cost, while the frozen build preview stays on screen.
 - Native on-screen `Ctrl` (tap to lock, tap again to unlock) and `X` (close all non-pinned windows and release Ctrl) toolbar buttons that scale with the UI.
 - A built-in software MIDI synthesizer (TinySoundFont with the TimGM6mb SoundFont) so OpenMSX music downloaded in-game plays without an external MIDI player.
-- A larger touch-friendly toolbar and status bar, independent of the base graphics set icon size.
+- Touch-friendly toolbar buttons with a minimum square size independent of the base graphics set, automatically using OpenTTD's built-in two-page toolbar when all buttons do not fit, plus a taller status bar.
 
 All changes are kept as six ordered patches in [`patches/`](patches/) against the upstream source tree, so they can be rebased onto newer OpenTTD releases. Only platform adaptation and touch interaction are changed; gameplay logic is untouched.
 

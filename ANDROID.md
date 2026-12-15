@@ -54,7 +54,7 @@
 | `patches/03-build-confirmation.patch` | 建造确认框（`build_confirmation_gui.cpp` / `build_confirmation_func.h`）：松手后弹出确定/取消与预计费用，冻结 `TileHighlightData` 保留建造预览；接入铁路/公路/水运/机场/桥梁/拆除/地形等工具，单点工具使用 `VPM_SINGLE_TILE` |
 | `patches/04-toolbar-buttons.patch` | 主工具栏与场景编辑器工具栏新增原生文字按钮：`Ctrl`（点击锁定、再次点击解锁，状态随按钮凹陷高亮同步）与 `X`（关闭所有未固定窗口并释放 Ctrl 锁定）；新增 `STR_TABLET_*` 字符串，语言包由构建时重新生成 |
 | `patches/05-android-music.patch` | Android 内置 MIDI 音乐驱动（`android_m.cpp`，基于 MIT 许可的 TinySoundFont 单头文件库），把 OpenMSX 的 MIDI 渲染为 PCM 后接入 OpenTTD 混音器，自带 TimGM6mb SoundFont（GPL v2） |
-| `patches/06-android-ui.patch` | Android 触控 UI 原型：工具栏按钮最小高度按逻辑单位固定（40，不再随 OpenGFX 小图标缩小），底部状态栏高度提升到 24 逻辑单位；全局界面缩放保持不变 |
+| `patches/06-android-ui.patch` | Android 触控 UI：工具栏按钮最小尺寸按逻辑单位固定为 40×40（不再随 OpenGFX 小图标缩小），全部按钮放不下时自动走 OpenTTD 原生的双页工具栏（切换按钮翻页），避免按钮被压窄；主工具栏与场景编辑器工具栏都生效；底部状态栏最小高度提升到 24 逻辑单位；全局界面缩放保持不变 |
 
 单独拆分的目的是降低后续跟进 OpenTTD 新版本时的迁移成本：升级时可以按模块逐个重放补丁，
 某个模块发生冲突不会影响其余功能（例如 17.0 切 SDL3 时只需要迁移 02/03 中的 SDL 触摸层）。
