@@ -429,7 +429,7 @@ index b5d66da..9a7548a 100644
  	}
  	NWidgetBase::AdjustPaddingForZoom();
 diff --git a/src/window.cpp b/src/window.cpp
-index b4f399d..465bbb7 100644
+index b4f399d..686e276 100644
 --- a/src/window.cpp
 +++ b/src/window.cpp
 @@ -1300,10 +1300,56 @@ Window *BringWindowToFrontById(WindowClass cls, WindowNumber number)
@@ -651,7 +651,25 @@ index b4f399d..465bbb7 100644
  		if (w->window_desc.hotkeys != nullptr) {
  			int hotkey = w->window_desc.hotkeys->CheckMatch(keycode);
  			if (hotkey >= 0 && HandleHotkey(w, hotkey) == EventState::Handled) return;
-@@ -3434,6 +3523,7 @@ void CloseConstructionWindows()
+@@ -3214,6 +3303,7 @@ void SetWindowDirty(WindowClass cls, WindowNumber number)
+ 	for (const Window *w : Window::Iterate()) {
+ 		if (w->window_class == cls && w->window_number == number) {
+ 			w->SetDirty();
++			if (cls == WindowClass::MainToolbar) SetWindowDirty(WindowClass::MainToolbarRight, number);
+ 			return;
+ 		}
+ 	}
+@@ -3336,6 +3426,9 @@ void InvalidateWindowData(WindowClass cls, WindowNumber number, int data, bool g
+ 	for (Window *w : Window::Iterate()) {
+ 		if (w->window_class == cls && w->window_number == number) {
+ 			w->InvalidateData(data, gui_scope);
++			if (cls == WindowClass::MainToolbar) {
++				if (Window *wr = FindWindowById(WindowClass::MainToolbarRight, number); wr != nullptr) wr->InvalidateData(data, gui_scope);
++			}
+ 			return;
+ 		}
+ 	}
+@@ -3434,6 +3527,7 @@ void CloseConstructionWindows()
  void HideVitalWindows()
  {
  	CloseWindowById(WindowClass::MainToolbar, 0);
@@ -659,7 +677,7 @@ index b4f399d..465bbb7 100644
  	CloseWindowById(WindowClass::Statusbar, 0);
  }
  
-@@ -3459,9 +3549,10 @@ void ReInitAllWindows(bool zoom_changed)
+@@ -3459,9 +3553,10 @@ void ReInitAllWindows(bool zoom_changed)
  	/* When _gui_zoom has changed, we need to resize toolbar and statusbar first,
  	 * so EnsureVisibleCaption uses the updated size information. */
  	ReInitWindow(FindWindowById(WindowClass::MainToolbar, 0), zoom_changed);
@@ -671,7 +689,7 @@ index b4f399d..465bbb7 100644
  		ReInitWindow(w, zoom_changed);
  	}
  
-@@ -3506,6 +3597,22 @@ static int PositionWindow(Window *w, WindowClass clss, int setting)
+@@ -3506,6 +3601,22 @@ static int PositionWindow(Window *w, WindowClass clss, int setting)
  int PositionMainToolbar(Window *w)
  {
  	Debug(Facility::Misc, Severity::Debug1, "Repositioning Main Toolbar...");
@@ -694,7 +712,7 @@ index b4f399d..465bbb7 100644
  	return PositionWindow(w, WindowClass::MainToolbar, _settings_client.gui.toolbar_pos);
  }
  
-@@ -3569,13 +3676,21 @@ void RelocateAllWindows(int neww, int newh)
+@@ -3569,13 +3680,21 @@ void RelocateAllWindows(int neww, int newh)
  	CloseWindowByClass(WindowClass::DropdownMenu);
  
  	/* Reposition toolbar then status bar before other all windows. */
@@ -718,7 +736,7 @@ index b4f399d..465bbb7 100644
  		ws->top = newh - ws->height;
  		ws->left = PositionStatusbar(ws);
  	}
-@@ -3593,6 +3708,7 @@ void RelocateAllWindows(int neww, int newh)
+@@ -3593,6 +3712,7 @@ void RelocateAllWindows(int neww, int newh)
  				continue;
  
  			case WindowClass::MainToolbar:
