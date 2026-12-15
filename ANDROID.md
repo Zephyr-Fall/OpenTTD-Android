@@ -44,17 +44,18 @@
 
 ## 3. 这个工程做了什么
 
-只做平台适配与触屏交互，不改 OpenTTD 原有游戏逻辑。补丁按功能拆成六个独立文件，
+只做平台适配与触屏交互，不改 OpenTTD 原有游戏逻辑。补丁按功能拆成七个独立文件，
 按文件名顺序依次应用到 OpenTTD `16.0-RC3` 源码：
 
 | 补丁 | 内容 |
 |---|---|
 | `patches/01-base-port.patch` | `CMakeLists.txt` 改为共享库 `libmain.so`；`unix_main.cpp` 的 `SDL_main`、`argc=0` 占位参数、HOME 路径、日志同步落盘、崩溃处理器；`font_android.cpp` 字体回退；`openttd.cpp` 启动阶段标记 |
-| `patches/02-android-touch.patch` | `sdl2_v.cpp` 触摸层：单指点按 = 左键点击、单指拖动 = 左键拖动、双指拖动 = 平移主视口、双指捏合 = 按比例缩放主视口 |
+| `patches/02-android-touch.patch` | `sdl2_v.cpp` 触摸层：单指点按 = 左键点击、单指拖动（选中建造/放置工具或在窗口上）= 左键拖动、单指拖动（普通模式下在游戏地图上）= 平移主视口、双指拖动 = 平移主视口、双指捏合 = 按比例缩放主视口 |
 | `patches/03-build-confirmation.patch` | 建造确认框（`build_confirmation_gui.cpp` / `build_confirmation_func.h`）：松手后弹出确定/取消与预计费用，冻结 `TileHighlightData` 保留建造预览；接入铁路/公路/水运/机场/桥梁/拆除/地形等工具，单点工具使用 `VPM_SINGLE_TILE` |
 | `patches/04-toolbar-buttons.patch` | 主工具栏与场景编辑器工具栏新增原生文字按钮：`Ctrl`（点击锁定、再次点击解锁，状态随按钮凹陷高亮同步）与 `X`（关闭所有未固定窗口并释放 Ctrl 锁定）；新增 `STR_TABLET_*` 字符串，语言包由构建时重新生成 |
 | `patches/05-android-music.patch` | Android 内置 MIDI 音乐驱动（`android_m.cpp`，基于 MIT 许可的 TinySoundFont 单头文件库），把 OpenMSX 的 MIDI 渲染为 PCM 后接入 OpenTTD 混音器，自带 TimGM6mb SoundFont（GPL v2） |
 | `patches/06-android-ui.patch` | Android 触控 UI：工具栏按钮最小尺寸按逻辑单位固定为 40×40（不再随 OpenGFX 小图标缩小），全部按钮放不下时自动走 OpenTTD 原生的双页工具栏（切换按钮翻页），避免按钮被压窄；主工具栏与场景编辑器工具栏都生效；底部状态栏最小高度提升到 24 逻辑单位；全局界面缩放保持不变 |
+| `patches/07-android-side-toolbars.patch` | 参考 pelya 的平板布局：正常游戏将主工具栏改为左右两列竖向侧边栏（左侧删除/Ctrl/缩放/暂停/设置/保存等，右侧建设/财务/公司/图表/工业/音乐/车辆列表等，右侧用切换钮翻页），顶部不再占高度，游戏画面不再被压扁；窗口自动摆放、标题栏可见性、下拉菜单、建造工具栏定位和下拉菜单横向位置随之适配；右侧工具栏列为新 `WindowClass::MainToolbarRight`；同时让所有使用 `SetToolbarMinimalSize` 的建造/地形工具栏按钮也按 40×40 触控尺寸绘制；单指拖动映射改为非建造模式平移地图、建造模式拉框 |
 
 单独拆分的目的是降低后续跟进 OpenTTD 新版本时的迁移成本：升级时可以按模块逐个重放补丁，
 某个模块发生冲突不会影响其余功能（例如 17.0 切 SDL3 时只需要迁移 02/03 中的 SDL 触摸层）。
@@ -112,7 +113,7 @@ NDK toolchain 把 `CMAKE_FIND_ROOT_PATH` 锁在 sysroot，`find_package(Fontconf
 
 **触控与建造确认（参考 pelya 版）**
 
-- 单指轻点 = 左键点击；单指拖动 = 左键拖动（拉框选择建造范围）。
+- 单指轻点 = 左键点击；非建造模式下在地图上单指拖动 = 平移主视口；选中建造/放置工具时单指拖动 = 左键拖动（拉框选择建造范围）。在窗口上拖动保持原有的左键拖动行为。
 - 双指拖动 = 平移主视口（在建造工具激活时也可平移，不会打断当前工具）。
 - 双指捏合 = 缩放主视口，以两指中点为锚点，两指距离变化约 25% 触发一级缩放。
 - 放置操作松手后会弹出半透明确认框：上半区「确定」、下半区「取消」；
@@ -204,7 +205,7 @@ OpenGFX / OpenSFX 是 GPL 资源，可以直接打包；音乐包 OpenMSX 有 40
 openttd-android/
 ├── build.sh                     # 一键构建
 ├── scripts/                     # 分步脚本
-├── patches/                     # 六个顺序补丁：基础移植 / 触摸 / 建造确认 / 工具栏按钮 / MIDI 音乐 / 触控 UI
+├── patches/                     # 七个顺序补丁：基础移植 / 触摸 / 建造确认 / 工具栏按钮 / MIDI 音乐 / 触控 UI / 侧边工具栏
 ├── app/                         # Android 壳：Manifest / Java / res / assets
 ├── external/                    # 源码、NDK、SDK、编译产物（可删，脚本会重建）
 └── dist/OpenTTD-16.0-arm64-v8a.apk
@@ -265,7 +266,7 @@ argv[0]=app_process
 
 1. 首次启动是否进入主菜单（不是黑屏/闪退）
 2. 主菜单文字是否是清晰矢量字，中文是否正常（设置 → 语言 → 简体中文）
-3. 单指点击按钮是否准确；拖动地图是否跟手
+3. 单指点击按钮是否准确；非建造模式下拖动地图是否平移、选中建造工具后拖动是否拉框
 4. 双指拖动平移、双指捏合缩放是否正常
 5. 新建游戏能否生成地图（OpenGFX 是否被正确识别）
 6. 铁路/公路/水运/机场的建造松手后确认框、预计费用、预览保留是否正确

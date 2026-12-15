@@ -11,13 +11,13 @@ This repository is an **unofficial Android port** of [OpenTTD](https://github.co
 What this port adds on top of upstream OpenTTD:
 
 - A minimal Android application shell (`app/`, built with `aapt2` + `javac` + `d8` + `apksigner`, no Gradle) that runs OpenTTD as `libmain.so` on top of SDL2.
-- Touch controls: single-finger tap/drag maps to left click/drag; two-finger drag pans the main viewport; two-finger pinch zooms around the gesture centre.
+- Touch controls: single-finger tap = left click; single-finger drag pans the map when no build/placement tool is active, and performs the build drag while a tool is selected; two-finger drag pans and two-finger pinch zooms around the gesture centre.
 - A build confirmation dialog: after releasing a placement drag, a translucent overlay offers Confirm/Cancel and shows the estimated cost, while the frozen build preview stays on screen.
 - Native on-screen `Ctrl` (tap to lock, tap again to unlock) and `X` (close all non-pinned windows and release Ctrl) toolbar buttons that scale with the UI.
 - A built-in software MIDI synthesizer (TinySoundFont with the TimGM6mb SoundFont) so OpenMSX music downloaded in-game plays without an external MIDI player.
-- Touch-friendly toolbar buttons with a minimum square size independent of the base graphics set, automatically using OpenTTD's built-in two-page toolbar when all buttons do not fit, plus a taller status bar.
+- Pelya-style left/right vertical side toolbars (so the game view is no longer squeezed vertically) with touch-friendly square buttons; build/terraform toolbars also use square touch-size buttons, and the status bar is taller. Scenario editor keeps OpenTTD's native top toolbar.
 
-All changes are kept as six ordered patches in [`patches/`](patches/) against the upstream source tree, so they can be rebased onto newer OpenTTD releases. Only platform adaptation and touch interaction are changed; gameplay logic is untouched.
+All changes are kept as seven ordered patches in [`patches/`](patches/) against the upstream source tree, so they can be rebased onto newer OpenTTD releases. Only platform adaptation and touch interaction are changed; gameplay logic is untouched.
 
 - **Download**: get the APK from the [Releases](https://github.com/Zephyr-Fall/OpenTTD-Android/releases) page, or build it yourself with `bash build.sh` (output: `dist/OpenTTD-16.0-arm64-v8a.apk`).
 - **Build and porting notes** (in Chinese): [ANDROID.md](ANDROID.md) — toolchain, scripts, patch breakdown, pitfalls, known limitations and an on-device test checklist.

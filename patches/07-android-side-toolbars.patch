@@ -1,0 +1,745 @@
+diff --git a/src/dropdown.cpp b/src/dropdown.cpp
+index 75aaa3b..9c91e71 100644
+--- a/src/dropdown.cpp
++++ b/src/dropdown.cpp
+@@ -315,6 +315,12 @@ struct DropdownWindow : Window {
+ 			this->position.x = button_rect.left;
+ 		}
+ 
++		/* Android vertical toolbars sit at the screen edges; keep the dropdown fully on-screen. */
++		if (this->position.x + static_cast<int>(widget_dim.width) > static_cast<int>(_screen.width)) {
++			this->position.x = static_cast<int>(_screen.width) - static_cast<int>(widget_dim.width);
++		}
++		if (this->position.x < 0) this->position.x = 0;
++
+ 		this->initial_dim = widget_dim;
+ 		this->items_dim = widget_dim;
+ 		this->GetWidget<NWidgetStacked>(WID_DM_SHOW_SCROLL)->SetDisplayedPlane(list_dim.height > widget_dim.height ? 0 : SZSP_NONE);
+diff --git a/src/toolbar_gui.cpp b/src/toolbar_gui.cpp
+index 7a16aeb..ecce5bc 100644
+--- a/src/toolbar_gui.cpp
++++ b/src/toolbar_gui.cpp
+@@ -1418,9 +1418,10 @@ static MenuClickedProc * const _menu_clicked_procs[] = {
+ class NWidgetToolbarContainer : public NWidgetContainer {
+ protected:
+ 	uint spacers = 0; ///< Number of spacer widgets in this toolbar
++	uint row_height = 0; ///< Height of a single button row for vertical toolbars.
+ 
+ public:
+-	NWidgetToolbarContainer() : NWidgetContainer(NWID_HORIZONTAL)
++	NWidgetToolbarContainer(WidgetType widget_type = NWID_HORIZONTAL) : NWidgetContainer(widget_type)
+ 	{
+ 	}
+ 
+@@ -1436,13 +1437,15 @@ public:
+ 
+ 	void SetupSmallestSize(Window *w) override
+ 	{
++		const bool vertical = (this->type == NWID_VERTICAL);
+ 		this->smallest_x = 0; // Biggest child
+ 		this->smallest_y = 0; // Biggest child
+-		this->fill_x = 1;
+-		this->fill_y = 0;
+-		this->resize_x = 1; // We only resize in this direction
+-		this->resize_y = 0; // We never resize in this direction
++		this->fill_x = vertical ? 0 : 1;
++		this->fill_y = vertical ? 1 : 0;
++		this->resize_x = vertical ? 0 : 1; // We only resize along the toolbar direction
++		this->resize_y = vertical ? 1 : 0;
+ 		this->spacers = 0;
++		this->row_height = 0;
+ 
+ 		uint nbuttons = 0;
+ 		/* First initialise some variables... */
+@@ -1456,20 +1459,34 @@ public:
+ 				child_wid->smallest_y = std::max(child_wid->smallest_y, touch_size);
+ 			}
+ #endif
+-			this->smallest_y = std::max(this->smallest_y, child_wid->smallest_y + child_wid->padding.Vertical());
++			if (vertical) {
++				this->smallest_x = std::max(this->smallest_x, child_wid->smallest_x + child_wid->padding.Horizontal());
++				this->smallest_y = std::max(this->smallest_y, child_wid->smallest_y + child_wid->padding.Vertical());
++			} else {
++				this->smallest_y = std::max(this->smallest_y, child_wid->smallest_y + child_wid->padding.Vertical());
++			}
+ 			if (this->IsButton(child_wid->type)) {
+ 				nbuttons++;
+-				this->smallest_x = std::max(this->smallest_x, child_wid->smallest_x + child_wid->padding.Horizontal());
++				if (!vertical) {
++					this->smallest_x = std::max(this->smallest_x, child_wid->smallest_x + child_wid->padding.Horizontal());
++				}
+ 			} else if (child_wid->type == NWID_SPACER) {
+ 				this->spacers++;
+ 			}
+ 		}
+ 
+-		/* ... then in a second pass make sure the 'current' heights are set. Won't change ever. */
++		/* ... then in a second pass make sure the 'current' sizes are set. Won't change ever. */
+ 		for (const auto &child_wid : this->children) {
+-			child_wid->current_y = this->smallest_y;
+-			if (!this->IsButton(child_wid->type)) {
+-				child_wid->current_x = child_wid->smallest_x;
++			if (vertical) {
++				child_wid->current_x = this->smallest_x;
++				if (!this->IsButton(child_wid->type)) {
++					child_wid->current_y = child_wid->smallest_y;
++				}
++			} else {
++				child_wid->current_y = this->smallest_y;
++				if (!this->IsButton(child_wid->type)) {
++					child_wid->current_x = child_wid->smallest_x;
++				}
+ 			}
+ 		}
+ 
+@@ -1477,8 +1494,22 @@ public:
+ 		 * displayed there will be no spacers anyway. */
+ 		--nbuttons;
+ 
+-		/* Allow space for all buttons, and include spacers at quarter the width of buttons. */
+-		_toolbar_width = nbuttons * this->smallest_x + this->spacers * this->smallest_x / 4;
++		if (vertical) {
++#ifdef __ANDROID__
++			/* Vertical side toolbar: fit as many square buttons as the screen height allows
++			 * (reserving the status bar at the bottom), up to 12 rows per column. */
++			this->row_height = this->smallest_y;
++			const int statusbar_height = ScaleGUITrad(24);
++			const int available_height = std::max(0, static_cast<int>(_screen.height) - statusbar_height);
++			const uint rows = std::clamp<uint>(static_cast<uint>(available_height) / std::max<uint>(1, this->row_height), 1, 12);
++			this->smallest_y = rows * this->row_height;
++			/* The status bar should still span the full screen width. */
++			_toolbar_width = _screen.width;
++#endif
++		} else {
++			/* Allow space for all buttons, and include spacers at quarter the width of buttons. */
++			_toolbar_width = nbuttons * this->smallest_x + this->spacers * this->smallest_x / 4;
++		}
+ 	}
+ 
+ 	void AssignSizePosition(SizingType sizing, int x, int y, uint given_width, uint given_height, bool rtl) override
+@@ -1490,21 +1521,43 @@ public:
+ 		this->current_x = given_width;
+ 		this->current_y = given_height;
+ 
++		const bool vertical = (this->type == NWID_VERTICAL);
++
+ 		/* Figure out what are the visible buttons */
+ 		uint arrangeable_count, button_count, spacer_count;
+-		const WidgetID *arrangement = GetButtonArrangement(given_width, arrangeable_count, button_count, spacer_count);
++		const WidgetID *arrangement = GetButtonArrangement(vertical ? given_height : given_width, arrangeable_count, button_count, spacer_count);
+ 
+ 		/* Create us ourselves a quick lookup table from WidgetID to slot. */
+ 		std::map<WidgetID, uint> lookup;
+ 		for (auto it = std::begin(this->children); it != std::end(this->children); ++it) {
+ 			NWidgetBase *nwid = it->get();
+ 			nwid->current_x = 0; /* Hide widget, it will be revealed in the next step. */
++			nwid->current_y = 0;
+ 			if (nwid->type == NWID_SPACER) continue;
+ 			NWidgetCore *nwc = dynamic_cast<NWidgetCore *>(nwid);
+ 			assert(nwc != nullptr);
+ 			lookup[nwc->GetIndex()] = std::distance(this->children.begin(), it);
+ 		}
+ 
++		if (vertical) {
++			uint position = 0;
++			const WidgetID *slotp = arrangement;
++			for (uint i = 0; i < arrangeable_count; i++) {
++				auto it = lookup.find(*slotp);
++				if (it != lookup.end()) {
++					auto &child_wid = this->children[it->second];
++					if (child_wid->current_x == 0) {
++						child_wid->current_x = this->smallest_x;
++						child_wid->current_y = std::min(this->row_height, given_height - position);
++						child_wid->AssignSizePosition(sizing, x, y + position, child_wid->current_x, child_wid->current_y, false);
++						position += child_wid->current_y;
++					}
++				}
++				slotp++;
++			}
++			return;
++		}
++
+ 		/* Now assign the widgets to their rightful place */
+ 		uint position = 0; // Place to put next child relative to origin of the container.
+ #ifdef __ANDROID__
+@@ -1939,6 +1992,51 @@ class NWidgetMainToolbarContainer : public NWidgetToolbarContainer {
+ 	}
+ };
+ 
++#ifdef __ANDROID__
++/** Container for the vertical side toolbars used on Android (left and right columns). */
++class NWidgetVerticalToolbarContainer : public NWidgetToolbarContainer {
++	int side; ///< 0 = left column, 1 = right column.
++
++public:
++	NWidgetVerticalToolbarContainer(int side) : NWidgetToolbarContainer(NWID_VERTICAL), side(side)
++	{
++	}
++
++	const WidgetID *GetButtonArrangement(uint &height, uint &arrangeable_count, uint &button_count, uint &spacer_count) const override
++	{
++		static const WidgetID left_buttons[] = {
++			WID_TN_DELETE, WID_TN_CTRL, WID_TN_ZOOM_IN, WID_TN_ZOOM_OUT,
++			WID_TN_PAUSE, WID_TN_FAST_FORWARD, WID_TN_SETTINGS, WID_TN_SAVE,
++			WID_TN_SMALL_MAP, WID_TN_TOWNS, WID_TN_SUBSIDIES, WID_TN_STATIONS,
++		};
++		static const WidgetID right_upper[] = {
++			WID_TN_SWITCH_BAR,
++			WID_TN_RAILS, WID_TN_ROADS, WID_TN_TRAMS, WID_TN_WATER, WID_TN_AIR,
++			WID_TN_LANDSCAPE, WID_TN_FINANCES, WID_TN_COMPANIES, WID_TN_GRAPHS,
++			WID_TN_INDUSTRIES, WID_TN_MUSIC_SOUND,
++		};
++		static const WidgetID right_lower[] = {
++			WID_TN_SWITCH_BAR,
++			WID_TN_TRAINS, WID_TN_ROADVEHS, WID_TN_SHIPS, WID_TN_AIRCRAFT,
++			WID_TN_MESSAGES, WID_TN_HELP, WID_TN_MUSIC_SOUND,
++			WID_TN_STORY, WID_TN_GOAL, WID_TN_LEAGUE,
++		};
++
++		const uint rows = std::max<uint>(1, height / std::max<uint>(1, this->row_height));
++		const WidgetID *arr = left_buttons;
++		uint len = lengthof(left_buttons);
++		if (this->side != 0) {
++			arr = (_toolbar_mode == ToolbarMode::Lower) ? right_lower : right_upper;
++			len = (_toolbar_mode == ToolbarMode::Lower) ? lengthof(right_lower) : lengthof(right_upper);
++		}
++
++		arrangeable_count = button_count = std::min<uint>(rows, len);
++		spacer_count = 0;
++		return arr;
++	}
++};
++#endif
++
+ /** Container for the scenario editor's toolbar */
+ class NWidgetScenarioToolbarContainer : public NWidgetToolbarContainer {
+ 	std::array<uint, 2> panel_widths{}; ///< The width of the two panels (the text panel and date panel)
+@@ -2126,7 +2224,14 @@ struct MainToolbarWindow : Window {
+ 
+ 	void FindWindowPlacementAndResize(int, int def_height, bool allow_resize) override
+ 	{
++#ifdef __ANDROID__
++		/* Vertical side toolbar: stay at the screen edge with the size the container computed. */
++		this->left = (this->window_class == WindowClass::MainToolbarRight) ? static_cast<int>(_screen.width) - static_cast<int>(this->width) : 0;
++		this->top = 0;
++		this->SetDirty();
++#else
+ 		Window::FindWindowPlacementAndResize(_toolbar_width, def_height, allow_resize);
++#endif
+ 	}
+ 
+ 	void OnPaint() override
+@@ -2395,6 +2500,62 @@ static WindowDesc _toolb_normal_desc(
+ 	&MainToolbarWindow::hotkeys
+ );
+ 
++#ifdef __ANDROID__
++/** Make widgets for a vertical side toolbar. Both columns contain every button; the container decides what is visible. */
++static std::unique_ptr<NWidgetBase> MakeVerticalToolbar(int side)
++{
++	auto vert = std::make_unique<NWidgetVerticalToolbarContainer>(side);
++	for (const auto &[widget, tp, sprite] : _toolbar_button_sprites) {
++		auto leaf = std::make_unique<NWidgetLeaf>(tp, Colours::Grey, widget, WidgetData{.sprite = sprite}, STR_TOOLBAR_TOOLTIP_PAUSE_GAME + widget);
++		leaf->SetToolbarMinimalSize(1);
++		vert->Add(std::move(leaf));
++	}
++
++	auto add_text_button = [&](WidgetID widget, WidgetType tp, StringID str, StringID tip) {
++		auto leaf = std::make_unique<NWidgetLeaf>(tp, Colours::Grey, widget, WidgetData{.string = str}, tip);
++		leaf->SetToolbarMinimalSize(1);
++		vert->Add(std::move(leaf));
++	};
++	add_text_button(WID_TN_CTRL, WWT_TEXTBTN, STR_TABLET_CTRL, STR_TABLET_CTRL_TOOLTIP);
++	add_text_button(WID_TN_DELETE, WWT_PUSHTXTBTN, STR_TABLET_CLOSE, STR_TABLET_CLOSE_TOOLTIP);
++	return vert;
++}
++
++static std::unique_ptr<NWidgetBase> MakeVerticalLeftToolbar()
++{
++	return MakeVerticalToolbar(0);
++}
++
++static std::unique_ptr<NWidgetBase> MakeVerticalRightToolbar()
++{
++	return MakeVerticalToolbar(1);
++}
++
++static constexpr std::initializer_list<NWidgetPart> _nested_toolbar_vertical_left_widgets = {
++	NWidgetFunction(MakeVerticalLeftToolbar),
++};
++
++static constexpr std::initializer_list<NWidgetPart> _nested_toolbar_vertical_right_widgets = {
++	NWidgetFunction(MakeVerticalRightToolbar),
++};
++
++static WindowDesc _toolb_vertical_left_desc(
++	WindowPosition::Manual, {}, 0, 0,
++	WindowClass::MainToolbar, WindowClass::None,
++	{WindowDefaultFlag::NoFocus, WindowDefaultFlag::NoClose},
++	_nested_toolbar_vertical_left_widgets,
++	&MainToolbarWindow::hotkeys
++);
++
++static WindowDesc _toolb_vertical_right_desc(
++	WindowPosition::Manual, {}, 0, 0,
++	WindowClass::MainToolbarRight, WindowClass::None,
++	{WindowDefaultFlag::NoFocus, WindowDefaultFlag::NoClose},
++	_nested_toolbar_vertical_right_widgets,
++	&MainToolbarWindow::hotkeys
++);
++#endif
++
+ 
+ /* --- Toolbar handling for the scenario editor */
+ 
+@@ -2761,6 +2922,11 @@ void AllocateToolbar()
+ 	if (_game_mode == GameMode::Editor) {
+ 		new ScenarioEditorToolbarWindow(_toolb_scen_desc);
+ 	} else {
++#ifdef __ANDROID__
++		new MainToolbarWindow(_toolb_vertical_left_desc);
++		new MainToolbarWindow(_toolb_vertical_right_desc);
++#else
+ 		new MainToolbarWindow(_toolb_normal_desc);
++#endif
+ 	}
+ }
+diff --git a/src/video/sdl2_v.cpp b/src/video/sdl2_v.cpp
+index 65bf918..2d02fdc 100644
+--- a/src/video/sdl2_v.cpp
++++ b/src/video/sdl2_v.cpp
+@@ -425,7 +425,8 @@ static uint ConvertSdlKeycodeIntoMy(SDL_Keycode kc)
+ /**
+  * Android 触摸手势：
+  *   - 单指点按 -> 鼠标左键点击
+- *   - 单指拖动 -> 鼠标左键拖动（拉框建造等）
++ *   - 单指拖动（非建造模式下在地图上）-> 平移主视口
++ *   - 单指拖动（选中建造/放置工具时）-> 鼠标左键拖动（拉框建造等）
+  *   - 双指拖动 -> 平移主视口
+  *   - 双指捏合 -> 缩放主视口
+  */
+@@ -436,7 +437,7 @@ enum class AndroidTouchMode {
+ 	None,       ///< No fingers down.
+ 	Pending,    ///< One finger down, not yet moved enough to be a drag.
+ 	Pressed,    ///< One finger down and the left mouse button has been pressed.
+-	Pan,        ///< Two fingers down; panning the main viewport.
++	Pan,        ///< Panning the main viewport (one finger in non-build mode, or two fingers).
+ 	Suppressed, ///< Ignore fingers until all are lifted (after a pan or extra fingers).
+ };
+ 
+@@ -568,19 +569,36 @@ static void HandleAndroidTouch(const SDL_Event &ev, SDL_Window *win)
+ 
+ 			if (_touch.mode == AndroidTouchMode::Pending && ev.tfinger.fingerId == _touch.primary) {
+ 				if (std::abs(x - _touch.start_x) + std::abs(y - _touch.start_y) > 10.0f) {
+-					_touch.mode = AndroidTouchMode::Pressed;
+-					AndroidPushMouseButton(win, (int)_touch.start_x, (int)_touch.start_y, true, SDL_BUTTON_LEFT);
+-					AndroidPushMouseMotion(win, (int)x, (int)y, true);
+-					_touch.last_x = x;
+-					_touch.last_y = y;
++					/* Single-finger drag pans the map unless a build/placement tool is active
++					 * (or the gesture started on a UI window rather than the main viewport). */
++					const bool build_mode = (_thd.place_mode != HT_NONE);
++					Window *target = FindWindowFromPt(static_cast<int>(_touch.start_x), static_cast<int>(_touch.start_y));
++					const bool on_main_viewport = (target != nullptr && target->window_class == WindowClass::MainWindow);
++					if (!build_mode && on_main_viewport) {
++						_touch.mode = AndroidTouchMode::Pan;
++						_touch.pan_x = x;
++						_touch.pan_y = y;
++						_touch.pinch_dist = 0.0f;
++					} else {
++						_touch.mode = AndroidTouchMode::Pressed;
++						AndroidPushMouseButton(win, (int)_touch.start_x, (int)_touch.start_y, true, SDL_BUTTON_LEFT);
++						AndroidPushMouseMotion(win, (int)x, (int)y, true);
++						_touch.last_x = x;
++						_touch.last_y = y;
++					}
+ 				}
+ 			} else if (_touch.mode == AndroidTouchMode::Pressed && ev.tfinger.fingerId == _touch.primary) {
+ 				AndroidPushMouseMotion(win, (int)x, (int)y, true);
+ 				_touch.last_x = x;
+ 				_touch.last_y = y;
+-			} else if (_touch.mode == AndroidTouchMode::Pan && _touch.fingers.size() == 2) {
++			} else if (_touch.mode == AndroidTouchMode::Pan) {
+ 				float cx, cy;
+-				AndroidGetTwoFingerCenter(&cx, &cy);
++				if (_touch.fingers.size() >= 2) {
++					AndroidGetTwoFingerCenter(&cx, &cy);
++				} else {
++					cx = x;
++					cy = y;
++				}
+ 				float dx = cx - _touch.pan_x;
+ 				float dy = cy - _touch.pan_y;
+ 				_touch.pan_x = cx;
+@@ -595,16 +613,18 @@ static void HandleAndroidTouch(const SDL_Event &ev, SDL_Window *win)
+ 				}
+ 
+ 				/* Pinch to zoom: one zoom step each time the finger distance changes by 25%. */
+-				float dist = AndroidGetTwoFingerDistance();
+-				if (_touch.pinch_dist > 1.0f && dist > 1.0f) {
+-					if (dist > _touch.pinch_dist * 1.25f) {
+-						if (ConfirmationWindowShown()) HideBuildConfirmationWindow();
+-						AndroidZoomMainViewport(static_cast<int>(cx), static_cast<int>(cy), true);
+-						_touch.pinch_dist = dist;
+-					} else if (dist * 1.25f < _touch.pinch_dist) {
+-						if (ConfirmationWindowShown()) HideBuildConfirmationWindow();
+-						AndroidZoomMainViewport(static_cast<int>(cx), static_cast<int>(cy), false);
+-						_touch.pinch_dist = dist;
++				if (_touch.fingers.size() == 2) {
++					float dist = AndroidGetTwoFingerDistance();
++					if (_touch.pinch_dist > 1.0f && dist > 1.0f) {
++						if (dist > _touch.pinch_dist * 1.25f) {
++							if (ConfirmationWindowShown()) HideBuildConfirmationWindow();
++							AndroidZoomMainViewport(static_cast<int>(cx), static_cast<int>(cy), true);
++							_touch.pinch_dist = dist;
++						} else if (dist * 1.25f < _touch.pinch_dist) {
++							if (ConfirmationWindowShown()) HideBuildConfirmationWindow();
++							AndroidZoomMainViewport(static_cast<int>(cx), static_cast<int>(cy), false);
++							_touch.pinch_dist = dist;
++						}
+ 					}
+ 				}
+ 			}
+diff --git a/src/widget.cpp b/src/widget.cpp
+index b5d66da..9a7548a 100644
+--- a/src/widget.cpp
++++ b/src/widget.cpp
+@@ -92,6 +92,11 @@ Dimension GetSquareScaledSpriteSize(SpriteID sprid)
+ static Dimension _toolbar_image_size{}; ///< Cached dimension of maximal toolbar sprite size.
+ extern Dimension GetToolbarMaximalImageSize();
+ 
++#ifdef __ANDROID__
++/** Minimum toolbar button size in unscaled units, independent of the base graphics set. */
++static constexpr uint ANDROID_TOUCH_TOOLBAR_SIZE = 40;
++#endif
++
+ /**
+  * Set up pre-scaled versions of Widget Dimensions.
+  */
+@@ -1040,6 +1045,11 @@ void NWidgetResizeBase::AdjustPaddingForZoom()
+ 		if (this->toolbar_size > 0) {
+ 			this->min_x = std::max(this->min_x, this->toolbar_size * _toolbar_image_size.width + WidgetDimensions::scaled.imgbtn.Horizontal());
+ 			this->min_y = std::max(this->min_y, _toolbar_image_size.height + WidgetDimensions::scaled.imgbtn.Vertical());
++#ifdef __ANDROID__
++			/* Keep all toolbar buttons (main, build and terraform toolbars) square and touch-friendly. */
++			this->min_x = std::max(this->min_x, static_cast<uint>(ScaleGUITrad(ANDROID_TOUCH_TOOLBAR_SIZE)));
++			this->min_y = std::max(this->min_y, static_cast<uint>(ScaleGUITrad(ANDROID_TOUCH_TOOLBAR_SIZE)));
++#endif
+ 		}
+ 	}
+ 	NWidgetBase::AdjustPaddingForZoom();
+diff --git a/src/window.cpp b/src/window.cpp
+index b4f399d..465bbb7 100644
+--- a/src/window.cpp
++++ b/src/window.cpp
+@@ -1300,10 +1300,56 @@ Window *BringWindowToFrontById(WindowClass cls, WindowNumber number)
+ 	return w;
+ }
+ 
++/**
++ * Whether Android is using the vertical left/right side toolbars instead of a top bar.
++ */
++static bool IsVerticalToolbarLayout()
++{
++	const Window *wt = FindWindowById(WindowClass::MainToolbar, 0);
++	return wt != nullptr && wt->height > wt->width;
++}
++
++static int GetVerticalToolbarLeftMargin()
++{
++	if (!IsVerticalToolbarLayout()) return 0;
++	const Window *wt = FindWindowById(WindowClass::MainToolbar, 0);
++	return wt != nullptr ? wt->width : 0;
++}
++
++static int GetVerticalToolbarRightMargin()
++{
++	if (!IsVerticalToolbarLayout()) return 0;
++	const Window *wt = FindWindowById(WindowClass::MainToolbarRight, 0);
++	return wt != nullptr ? wt->width : 0;
++}
++
++/**
++ * Whether a window should be kept between the left/right vertical toolbars.
++ * Full-screen windows, the status bar and chat bars still span the whole screen.
++ */
++static bool IsWindowConstrainedBySideToolbars(const Window *w)
++{
++	if (!IsVerticalToolbarLayout()) return false;
++	switch (w->window_class) {
++		case WindowClass::MainWindow:
++		case WindowClass::Statusbar:
++		case WindowClass::NetworkChat:
++		case WindowClass::MainToolbar:
++		case WindowClass::MainToolbarRight:
++		case WindowClass::Highscore:
++		case WindowClass::Endscreen:
++		case WindowClass::Bootstrap:
++			return false;
++		default:
++			return true;
++	}
++}
++
+ static inline bool IsVitalWindow(const Window *w)
+ {
+ 	switch (w->window_class) {
+ 		case WindowClass::MainToolbar:
++		case WindowClass::MainToolbarRight:
+ 		case WindowClass::Statusbar:
+ 		case WindowClass::News:
+ 		case WindowClass::NetworkChat:
+@@ -1351,6 +1397,7 @@ static uint GetWindowZPriority(WindowClass wc)
+ 			[[fallthrough]];
+ 
+ 		case WindowClass::MainToolbar:
++		case WindowClass::MainToolbarRight:
+ 		case WindowClass::Statusbar:
+ 			++z_priority;
+ 			[[fallthrough]];
+@@ -1494,13 +1541,20 @@ void Window::FindWindowPlacementAndResize(int def_width, int def_height, bool al
+ 		 * can then determine the real minimum size of the window. */
+ 		if (this->width != def_width || this->height != def_height) {
+ 			/* Think about the overlapping toolbars when determining the minimum window size */
++			const bool vertical_toolbar = IsVerticalToolbarLayout();
++			const bool side_margins = IsWindowConstrainedBySideToolbars(this);
+ 			int free_height = _screen.height;
+ 			const Window *wt = FindWindowById(WindowClass::Statusbar, 0);
+-			if (wt != nullptr) free_height -= wt->height;
+-			wt = FindWindowById(WindowClass::MainToolbar, 0);
+-			if (wt != nullptr) free_height -= wt->height;
++			if (wt != nullptr && this->window_class != WindowClass::Statusbar) free_height -= wt->height;
++			if (!vertical_toolbar) {
++				wt = FindWindowById(WindowClass::MainToolbar, 0);
++				if (wt != nullptr) free_height -= wt->height;
++			} else if (this->window_class == WindowClass::Statusbar && wt != nullptr) {
++				free_height -= wt->height;
++			}
++			const int free_width = side_margins ? std::max(0, static_cast<int>(_screen.width) - GetVerticalToolbarLeftMargin() - GetVerticalToolbarRightMargin()) : static_cast<int>(_screen.width);
+ 
+-			int enlarge_x = std::max(std::min(def_width  - this->width,  _screen.width - this->width),  0);
++			int enlarge_x = std::max(std::min(def_width  - this->width,  free_width - this->width),  0);
+ 			int enlarge_y = std::max(std::min(def_height - this->height, free_height   - this->height), 0);
+ 
+ 			/* X and Y has to go by step.. calculate it.
+@@ -1520,11 +1574,23 @@ void Window::FindWindowPlacementAndResize(int def_width, int def_height, bool al
+ 	int nx = this->left;
+ 	int ny = this->top;
+ 
+-	if (nx + this->width > _screen.width) nx -= (nx + this->width - _screen.width);
++	if (IsWindowConstrainedBySideToolbars(this)) {
++		const int left_margin = GetVerticalToolbarLeftMargin();
++		const int right_margin = GetVerticalToolbarRightMargin();
++		const int max_nx = static_cast<int>(_screen.width) - right_margin - static_cast<int>(this->width);
++		nx = (max_nx < left_margin) ? left_margin : Clamp(nx, left_margin, max_nx);
++		ny = std::max(ny, 0);
++	} else if (IsVerticalToolbarLayout()) {
++		if (nx + this->width > _screen.width) nx -= (nx + this->width - _screen.width);
++		nx = std::max(nx, 0);
++		ny = std::max(ny, 0);
++	} else {
++		if (nx + this->width > _screen.width) nx -= (nx + this->width - _screen.width);
+ 
+-	const Window *wt = FindWindowById(WindowClass::MainToolbar, 0);
+-	ny = std::max(ny, (wt == nullptr || this == wt || this->top == 0) ? 0 : wt->height);
+-	nx = std::max(nx, 0);
++		const Window *wt = FindWindowById(WindowClass::MainToolbar, 0);
++		ny = std::max(ny, (wt == nullptr || this == wt || this->top == 0) ? 0 : wt->height);
++		nx = std::max(nx, 0);
++	}
+ 
+ 	if (this->viewport != nullptr) {
+ 		this->viewport->left += nx - this->left;
+@@ -1553,7 +1619,9 @@ static bool IsGoodAutoPlace1(int left, int top, int width, int height, int toolb
+ 	int right  = width + left;
+ 	int bottom = height + top;
+ 
+-	if (left < 0 || top < toolbar_y || right > _screen.width || bottom > _screen.height) return false;
++	const int min_x = GetVerticalToolbarLeftMargin();
++	const int max_x = static_cast<int>(_screen.width) - GetVerticalToolbarRightMargin();
++	if (left < min_x || top < toolbar_y || right > max_x || bottom > _screen.height) return false;
+ 
+ 	/* Make sure it is not obscured by any window. */
+ 	for (const Window *w : Window::Iterate()) {
+@@ -1591,10 +1659,12 @@ static bool IsGoodAutoPlace2(int left, int top, int width, int height, int toolb
+ 	/* Left part of the rectangle may be at most 1/4 off-screen,
+ 	 * right part of the rectangle may be at most 1/2 off-screen
+ 	 */
++	const int min_x = GetVerticalToolbarLeftMargin();
++	const int max_x = static_cast<int>(_screen.width) - GetVerticalToolbarRightMargin();
+ 	if (rtl) {
+-		if (left < -(width >> 1) || left > _screen.width - (width >> 2)) return false;
++		if (left < min_x - (width >> 1) || left > max_x - (width >> 2)) return false;
+ 	} else {
+-		if (left < -(width >> 2) || left > _screen.width - (width >> 1)) return false;
++		if (left < min_x - (width >> 2) || left > max_x - (width >> 1)) return false;
+ 	}
+ 
+ 	/* Bottom part of the rectangle may be at most 1/4 off-screen */
+@@ -1631,8 +1701,11 @@ static Point GetAutoPlacePosition(int width, int height)
+ 
+ 	/* First attempt, try top-left of the screen */
+ 	const Window *main_toolbar = FindWindowByClass(WindowClass::MainToolbar);
+-	const int toolbar_y =  main_toolbar != nullptr ? main_toolbar->height : 0;
+-	if (IsGoodAutoPlace1(rtl ? _screen.width - width : 0, toolbar_y, width, height, toolbar_y, pt)) return pt;
++	const bool vertical_toolbar = IsVerticalToolbarLayout();
++	const int toolbar_y = (!vertical_toolbar && main_toolbar != nullptr) ? main_toolbar->height : 0;
++	const int left_margin = vertical_toolbar ? GetVerticalToolbarLeftMargin() : 0;
++	const int right_margin = vertical_toolbar ? GetVerticalToolbarRightMargin() : 0;
++	if (IsGoodAutoPlace1(rtl ? _screen.width - right_margin - width : left_margin, toolbar_y, width, height, toolbar_y, pt)) return pt;
+ 
+ 	/* Second attempt, try around all existing windows.
+ 	 * The new window must be entirely on-screen, and not overlap with an existing window.
+@@ -1667,7 +1740,7 @@ static Point GetAutoPlacePosition(int width, int height)
+ 	/* Fourth and final attempt, put window at diagonal starting from (0, toolbar_y), try multiples
+ 	 * of the closebox
+ 	 */
+-	int left = rtl ? _screen.width - width : 0, top = toolbar_y;
++	int left = rtl ? _screen.width - right_margin - width : left_margin, top = toolbar_y;
+ 	int offset_x = rtl ? -(int)NWidgetLeaf::closebox_dimension.width : (int)NWidgetLeaf::closebox_dimension.width;
+ 	int offset_y = std::max<int>(NWidgetLeaf::closebox_dimension.height, GetCharacterHeight(FontSize::Normal) + WidgetDimensions::scaled.captiontext.Vertical());
+ 
+@@ -1695,6 +1768,14 @@ Point GetToolbarAlignedWindowPosition(int window_width)
+ {
+ 	const Window *w = FindWindowById(WindowClass::MainToolbar, 0);
+ 	assert(w != nullptr);
++	if (IsVerticalToolbarLayout()) {
++		/* Anchor child toolbars just left of the right-hand side toolbar, at the top. */
++		const int left_margin = GetVerticalToolbarLeftMargin();
++		const int right_margin = GetVerticalToolbarRightMargin();
++		int x = static_cast<int>(_screen.width) - right_margin - window_width;
++		if (x < left_margin) x = left_margin;
++		return { x, 0 };
++	}
+ 	Point pt = { _current_text_dir == TD_RTL ? w->left : (w->left + w->width) - window_width, w->top + w->height };
+ 	return pt;
+ }
+@@ -2080,8 +2161,15 @@ static void EnsureVisibleCaption(Window *w, int nx, int ny)
+ 		nx = Clamp(nx, min_visible - caption_rect.right, _screen.width - min_visible - caption_rect.left);
+ 		ny = Clamp(ny, 0, _screen.height - min_visible);
+ 
+-		/* Make sure the title bar isn't hidden behind the main tool bar or the status bar. */
+-		PreventHiding(&nx, &ny, caption_rect, FindWindowById(WindowClass::MainToolbar, 0), w->left, PreventHideDirection::Down);
++		/* Make sure the title bar isn't hidden behind the toolbars or the status bar. */
++		if (IsVerticalToolbarLayout()) {
++			const int left_margin = GetVerticalToolbarLeftMargin();
++			const int right_margin = GetVerticalToolbarRightMargin();
++			if (nx + static_cast<int>(caption_rect.left) < left_margin) nx = left_margin - caption_rect.left;
++			if (nx + static_cast<int>(caption_rect.right) > static_cast<int>(_screen.width) - right_margin) nx = static_cast<int>(_screen.width) - right_margin - caption_rect.right;
++		} else {
++			PreventHiding(&nx, &ny, caption_rect, FindWindowById(WindowClass::MainToolbar, 0), w->left, PreventHideDirection::Down);
++		}
+ 		PreventHiding(&nx, &ny, caption_rect, FindWindowById(WindowClass::Statusbar, 0), w->left, PreventHideDirection::Up);
+ 	}
+ 
+@@ -2148,7 +2236,8 @@ void ResizeWindow(Window *w, int delta_x, int delta_y, bool clamp_to_screen, boo
+ int GetMainViewTop()
+ {
+ 	Window *w = FindWindowById(WindowClass::MainToolbar, 0);
+-	return (w == nullptr) ? 0 : w->top + w->height;
++	if (w == nullptr || IsVerticalToolbarLayout()) return 0;
++	return w->top + w->height;
+ }
+ 
+ /**
+@@ -2707,7 +2796,7 @@ void HandleKeypress(uint keycode, char32_t key)
+ 
+ 	/* Call the event, start with the uppermost window, but ignore the toolbar. */
+ 	for (Window *w : Window::IterateFromFront()) {
+-		if (w->window_class == WindowClass::MainToolbar) continue;
++		if (w->window_class == WindowClass::MainToolbar || w->window_class == WindowClass::MainToolbarRight) continue;
+ 		if (w->window_desc.hotkeys != nullptr) {
+ 			int hotkey = w->window_desc.hotkeys->CheckMatch(keycode);
+ 			if (hotkey >= 0 && HandleHotkey(w, hotkey) == EventState::Handled) return;
+@@ -3434,6 +3523,7 @@ void CloseConstructionWindows()
+ void HideVitalWindows()
+ {
+ 	CloseWindowById(WindowClass::MainToolbar, 0);
++	CloseWindowById(WindowClass::MainToolbarRight, 0);
+ 	CloseWindowById(WindowClass::Statusbar, 0);
+ }
+ 
+@@ -3459,9 +3549,10 @@ void ReInitAllWindows(bool zoom_changed)
+ 	/* When _gui_zoom has changed, we need to resize toolbar and statusbar first,
+ 	 * so EnsureVisibleCaption uses the updated size information. */
+ 	ReInitWindow(FindWindowById(WindowClass::MainToolbar, 0), zoom_changed);
++	ReInitWindow(FindWindowById(WindowClass::MainToolbarRight, 0), zoom_changed);
+ 	ReInitWindow(FindWindowById(WindowClass::Statusbar, 0), zoom_changed);
+ 	for (Window *w : Window::Iterate()) {
+-		if (w->window_class == WindowClass::MainToolbar || w->window_class == WindowClass::Statusbar) continue;
++		if (w->window_class == WindowClass::MainToolbar || w->window_class == WindowClass::MainToolbarRight || w->window_class == WindowClass::Statusbar) continue;
+ 		ReInitWindow(w, zoom_changed);
+ 	}
+ 
+@@ -3506,6 +3597,22 @@ static int PositionWindow(Window *w, WindowClass clss, int setting)
+ int PositionMainToolbar(Window *w)
+ {
+ 	Debug(Facility::Misc, Severity::Debug1, "Repositioning Main Toolbar...");
++	if (IsVerticalToolbarLayout() || (w != nullptr && w->window_class == WindowClass::MainToolbarRight)) {
++		if (w == nullptr || (w->window_class != WindowClass::MainToolbar && w->window_class != WindowClass::MainToolbarRight)) {
++			w = FindWindowById(WindowClass::MainToolbar, 0);
++		}
++		if (w == nullptr) return 0;
++		int old_left = w->left;
++		if (w->window_class == WindowClass::MainToolbarRight) {
++			w->left = static_cast<int>(_screen.width) - static_cast<int>(w->width);
++		} else {
++			w->left = 0;
++		}
++		w->top = 0;
++		if (w->viewport != nullptr) w->viewport->left += w->left - old_left;
++		AddDirtyBlock(0, 0, _screen.width, w->height);
++		return w->left;
++	}
+ 	return PositionWindow(w, WindowClass::MainToolbar, _settings_client.gui.toolbar_pos);
+ }
+ 
+@@ -3569,13 +3676,21 @@ void RelocateAllWindows(int neww, int newh)
+ 	CloseWindowByClass(WindowClass::DropdownMenu);
+ 
+ 	/* Reposition toolbar then status bar before other all windows. */
++	const bool vertical_toolbar = IsVerticalToolbarLayout();
+ 	if (Window *wt = FindWindowById(WindowClass::MainToolbar, 0); wt != nullptr) {
+-		ResizeWindow(wt, std::min<uint>(neww, _toolbar_width) - wt->width, 0, false);
++		if (!vertical_toolbar) {
++			ResizeWindow(wt, std::min<uint>(neww, _toolbar_width) - wt->width, 0, false);
++		}
+ 		wt->left = PositionMainToolbar(wt);
+ 	}
++	if (Window *wr = FindWindowById(WindowClass::MainToolbarRight, 0); wr != nullptr) {
++		wr->left = std::max(0, static_cast<int>(neww) - static_cast<int>(wr->width));
++		wr->top = 0;
++	}
+ 
+ 	if (Window *ws = FindWindowById(WindowClass::Statusbar, 0); ws != nullptr) {
+-		ResizeWindow(ws, std::min<uint>(neww, _toolbar_width) - ws->width, 0, false);
++		const uint status_width = vertical_toolbar ? neww : std::min<uint>(neww, _toolbar_width);
++		ResizeWindow(ws, status_width - ws->width, 0, false);
+ 		ws->top = newh - ws->height;
+ 		ws->left = PositionStatusbar(ws);
+ 	}
+@@ -3593,6 +3708,7 @@ void RelocateAllWindows(int neww, int newh)
+ 				continue;
+ 
+ 			case WindowClass::MainToolbar:
++			case WindowClass::MainToolbarRight:
+ 			case WindowClass::Statusbar:
+ 				continue;
+ 
+diff --git a/src/window_type.h b/src/window_type.h
+index 3cf0b5e..a9d0ed6 100644
+--- a/src/window_type.h
++++ b/src/window_type.h
+@@ -74,6 +74,12 @@ enum class WindowClass : uint16_t {
+ 	 */
+ 	MainToolbar,
+ 
++	/**
++	 * Right vertical main toolbar (Android side toolbar); %Window numbers:
++	 *   - 0 = #ToolbarNormalWidgets
++	 */
++	MainToolbarRight,
++
+ 	/**
+ 	 * Statusbar (at the bottom of your screen); %Window numbers:
+ 	 *   - 0 = #StatusbarWidgets
