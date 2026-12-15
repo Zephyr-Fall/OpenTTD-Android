@@ -1,0 +1,53 @@
+diff --git a/src/statusbar_gui.cpp b/src/statusbar_gui.cpp
+index 4b08f28..a9949fe 100644
+--- a/src/statusbar_gui.cpp
++++ b/src/statusbar_gui.cpp
+@@ -211,11 +211,18 @@ struct StatusBarWindow : Window {
+ 	}};
+ };
+ 
++#ifdef __ANDROID__
++/** Taller status bar for comfortable touch targets on Android. */
++static constexpr uint STATUSBAR_MIN_HEIGHT = 24;
++#else
++static constexpr uint STATUSBAR_MIN_HEIGHT = 12;
++#endif
++
+ static constexpr std::initializer_list<NWidgetPart> _nested_main_status_widgets = {
+ 	NWidget(NWID_HORIZONTAL),
+-		NWidget(WWT_PANEL, Colours::Grey, WID_S_LEFT), SetMinimalSize(140, 12), EndContainer(),
+-		NWidget(WWT_PUSHBTN, Colours::Grey, WID_S_MIDDLE), SetMinimalSize(40, 12), SetToolTip(STR_STATUSBAR_TOOLTIP_SHOW_LAST_NEWS), SetResize(1, 0),
+-		NWidget(WWT_PUSHBTN, Colours::Grey, WID_S_RIGHT), SetMinimalSize(140, 12),
++		NWidget(WWT_PANEL, Colours::Grey, WID_S_LEFT), SetMinimalSize(140, STATUSBAR_MIN_HEIGHT), EndContainer(),
++		NWidget(WWT_PUSHBTN, Colours::Grey, WID_S_MIDDLE), SetMinimalSize(40, STATUSBAR_MIN_HEIGHT), SetToolTip(STR_STATUSBAR_TOOLTIP_SHOW_LAST_NEWS), SetResize(1, 0),
++		NWidget(WWT_PUSHBTN, Colours::Grey, WID_S_RIGHT), SetMinimalSize(140, STATUSBAR_MIN_HEIGHT),
+ 	EndContainer(),
+ };
+ 
+diff --git a/src/widget.cpp b/src/widget.cpp
+index b5d66da..ae65e68 100644
+--- a/src/widget.cpp
++++ b/src/widget.cpp
+@@ -92,6 +92,11 @@ Dimension GetSquareScaledSpriteSize(SpriteID sprid)
+ static Dimension _toolbar_image_size{}; ///< Cached dimension of maximal toolbar sprite size.
+ extern Dimension GetToolbarMaximalImageSize();
+ 
++#ifdef __ANDROID__
++/** Minimum toolbar button height in unscaled units, independent of the base graphics set. */
++static constexpr uint ANDROID_TOUCH_TOOLBAR_HEIGHT = 40;
++#endif
++
+ /**
+  * Set up pre-scaled versions of Widget Dimensions.
+  */
+@@ -1040,6 +1045,10 @@ void NWidgetResizeBase::AdjustPaddingForZoom()
+ 		if (this->toolbar_size > 0) {
+ 			this->min_x = std::max(this->min_x, this->toolbar_size * _toolbar_image_size.width + WidgetDimensions::scaled.imgbtn.Horizontal());
+ 			this->min_y = std::max(this->min_y, _toolbar_image_size.height + WidgetDimensions::scaled.imgbtn.Vertical());
++#ifdef __ANDROID__
++			/* Keep toolbar buttons touch-friendly even with small OpenGFX icons. */
++			this->min_y = std::max(this->min_y, static_cast<uint>(ScaleGUITrad(ANDROID_TOUCH_TOOLBAR_HEIGHT)));
++#endif
+ 		}
+ 	}
+ 	NWidgetBase::AdjustPaddingForZoom();
