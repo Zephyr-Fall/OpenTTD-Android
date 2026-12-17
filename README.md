@@ -21,6 +21,7 @@ All changes are kept as seven ordered patches in [`patches/`](patches/) against 
 
 - **Download**: get the APK from the [Releases](https://github.com/Zephyr-Fall/OpenTTD-Android/releases) page, or build it yourself with `bash build.sh` (output: `dist/OpenTTD-16.0-arm64-v8a.apk`).
 - **Build and porting notes** (in Chinese): [ANDROID.md](ANDROID.md) — toolchain, scripts, patch breakdown, pitfalls, known limitations and an on-device test checklist.
+- **Full technical overview, handoff and review document** (in Chinese): [DESIGN.md](DESIGN.md) — architecture, design decisions, patch details, build/release workflow, known limitations, open questions for review, and a local migration guide.
 - **License**: OpenTTD, OpenGFX and OpenSFX are licensed under the GNU GPL v2 (see [COPYING.md](COPYING.md)). If you distribute a compiled APK, you must also provide the corresponding complete source code, including the patches in this repository.
 
 The rest of this file is the upstream OpenTTD README from tag `16.0-RC3`; relative links in it point to files in the upstream repository.

@@ -2,6 +2,8 @@
 
 > 本文档是 [README.md](README.md) 中 "About this Android build" 一节的中文详细版，
 > 涵盖构建方法、移植细节与已知限制。AI 生成说明与许可信息同样适用于本文档（见 README.md）。
+>
+> 更完整的方案总览、评审开放问题与迁移到本地的交接步骤见 [DESIGN.md](DESIGN.md)。
 
 把 [OpenTTD](https://github.com/OpenTTD/OpenTTD) 最新版（16.0）移植到 Android 的完整工程：
 从源码交叉编译、打包成 APK，一条命令可复现。
