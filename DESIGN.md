@@ -305,7 +305,22 @@ openttd-android/
 
 ### 10.2 推荐路线：干净重建
 
-要求：Linux x86_64（Ubuntu 22.04 已验证；WSL2 可用），联网，约 8 GB 可用磁盘，首次 20–40 分钟（5 核）。脚本需要 `bash`、`curl`、`unzip`、`git`、`cmake`、`ninja`、JDK（`javac`/`keytool`）、`zip`、`ar`（binutils）。
+要求：Linux x86_64（Ubuntu 24.04 + GCC 13 + CMake 3.28 已验证；WSL2 可用），联网，约 8–15 GB 可用磁盘，首次 20–40 分钟（5 核）。OpenTTD 16.0 要求 C++20，GCC 11（Ubuntu 22.04 默认）可能编不过，建议直接用 Ubuntu 24.04。脚本需要 `bash`、`curl`、`unzip`、`git`、`g++`、`cmake`(≥3.17)、`ninja`、`pkg-config`、JDK（`javac`/`keytool`）、`zip`、`ar`（binutils）。
+
+WSL2 首次准备（管理员 PowerShell）：
+
+```powershell
+wsl --install -d Ubuntu-24.04
+```
+
+进入 Ubuntu 后安装依赖：
+
+```bash
+sudo apt update
+sudo apt install -y git curl unzip zip build-essential cmake ninja-build pkg-config openjdk-17-jdk-headless
+```
+
+建议把仓库放在 WSL 的 Linux 文件系统（如 `~/projects/OpenTTD-Android`）而不是 `/mnt/c/...`，编译 IO 和权限都更稳。`adb` 可在 Windows 侧使用，安装/推送 APK 时用 `\\wsl.localhost\Ubuntu\home\<user>\projects\OpenTTD-Android\dist\...` 路径访问；或在 WSL 内配置 wireless adb / usbipd。
 
 ```bash
 git clone https://github.com/Zephyr-Fall/OpenTTD-Android.git
